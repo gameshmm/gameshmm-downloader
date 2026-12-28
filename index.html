@@ -60,6 +60,11 @@
       <div class="spooky-item b3">🎃</div>
       <div class="spooky-item g1">👻</div>
     </div>
+    <div class="natal-decor" aria-hidden="true">
+      <div class="natal-lights"></div>
+      <span class="snow s1">❄</span><span class="snow s2">❅</span><span class="snow s3">❆</span><span class="snow s4">❄</span>
+      <span class="snow s5">❅</span><span class="snow s6">❆</span><span class="snow s7">❄</span><span class="snow s8">❅</span>
+    </div>
   </div>
 
   <!-- Toasts -->
@@ -90,6 +95,25 @@
       <div id="changelog-list" class="formats-list"></div>
       <div class="modal-footer">
         <button id="btn-changelog-ok" class="btn-primary" style="flex:1">Entendi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Atalhos de teclado -->
+  <div id="shortcuts-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3 id="shortcuts-modal-title">Atalhos de teclado</h3>
+        <button id="shortcuts-close" class="btn-icon" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body kbd-list">
+        <div><kbd>Ctrl</kbd>+<kbd>L</kbd><span>Focar o campo de link</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>V</kbd><span>Colar link e buscar (em qualquer lugar)</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>Enter</kbd><span>Baixar (na aba Download)</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>5</kbd><span>Trocar de aba</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>,</kbd><span>Abrir Configurações</span></div>
+        <div><kbd>?</kbd><span>Mostrar esta lista</span></div>
+        <div><kbd>Esc</kbd><span>Fechar janelas</span></div>
       </div>
     </div>
   </div>
@@ -131,7 +155,7 @@
             <line x1="12" y1="15" x2="12" y2="3" stroke="url(#lg1)" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </div>
-        <h1 class="brand-name"><span class="grad">gameshmm</span> downloader<span class="brand-halloween" aria-hidden="true" title="Tema Especial de Halloween 🎃">🎃</span></h1>
+        <h1 class="brand-name"><span class="grad">gameshmm</span> downloader<span class="brand-halloween" aria-hidden="true" title="Tema Especial de Halloween 🎃">🎃</span><span class="brand-natal" aria-hidden="true" title="Feliz Natal! 🎄">🎄</span></h1>
       </div>
       <div class="login-strip">
         <span id="login-status" class="login-badge red">
@@ -146,24 +170,24 @@
 
     <!-- ── Tabs ── -->
     <nav class="tabs">
-      <button class="tab active" data-tab="download">
+      <button class="tab active" data-tab="download" title="Ctrl+1">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Download
       </button>
-      <button class="tab" data-tab="converter">
+      <button class="tab" data-tab="converter" title="Ctrl+2">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
         Converter
       </button>
-      <button class="tab" data-tab="queue">
+      <button class="tab" data-tab="queue" title="Ctrl+3">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
         Fila
         <span id="queue-badge" class="pill hidden">0</span>
       </button>
-      <button class="tab" data-tab="history">
+      <button class="tab" data-tab="history" title="Ctrl+4">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><line x1="12" y1="7" x2="12" y2="12"/><line x1="12" y1="12" x2="15" y2="15"/></svg>
         Histórico
       </button>
-      <button class="tab" data-tab="settings">
+      <button class="tab" data-tab="settings" title="Ctrl+5">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Config
         <span id="settings-badge" class="pill hidden" title="Atualização do yt-dlp disponível">!</span>
@@ -324,6 +348,10 @@
                 <div class="row">
                   <div class="rt"><span>Legendas</span><small id="dl-subs-hint">Baixa e embute quando existirem · idiomas em Config</small></div>
                   <label class="switch-sm"><input type="checkbox" id="dl-subs" aria-label="Legendas"><span class="slider"></span></label>
+                </div>
+                <div class="row" id="dl-trim-row">
+                  <div class="rt"><span>Baixar só um trecho</span><small>Início e fim, ex.: 1:30 e 2:45. Vazio baixa o vídeo inteiro.</small></div>
+                  <div class="limit"><input type="text" class="inp inp-sm mono" id="dl-trim-start" placeholder="início" style="width:78px" aria-label="Início do trecho" inputmode="numeric"><input type="text" class="inp inp-sm mono" id="dl-trim-end" placeholder="fim" style="width:78px" aria-label="Fim do trecho" inputmode="numeric"></div>
                 </div>
                 <div class="row">
                   <div class="rt"><span>Remover patrocínios</span><small>SponsorBlock pula trechos de propaganda · só YouTube</small></div>
@@ -648,6 +676,36 @@
             </div>
           </div>
 
+          <details class="fxbox" id="conv-analysis">
+            <summary>Análise · volume, onda e qualidade do áudio</summary>
+            <div class="anbody">
+              <div class="row"><div class="rt"><span>Analisar o arquivo escolhido</span><small>Mede o volume (LUFS), desenha a onda e o espectrograma e avisa se a fonte tem perdas</small></div><button type="button" class="btn-ghost btn-sm" id="btn-analyze">Analisar</button></div>
+              <div id="an-result" class="hidden">
+                <div class="anstats"><div class="stat"><small>Volume integrado</small><b id="an-lufs">—</b></div><div class="stat"><small>Pico real</small><b id="an-tp">—</b></div><div class="stat"><small>Faixa dinâmica</small><b id="an-lra">—</b></div></div>
+                <p id="an-cutoff" class="note"></p>
+                <img id="an-wave" class="animg hidden" alt="Forma de onda">
+                <img id="an-spec" class="animg hidden" alt="Espectrograma">
+              </div>
+            </div>
+          </details>
+          <details class="fxbox" id="conv-fx">
+            <summary>Oficina · efeitos de áudio e vídeo (opcional)</summary>
+            <div class="grid3 fxgrid">
+              <div><div class="lbl">Normalizar volume</div><select id="conv-fx-loudnorm" class="sel" aria-label="Normalizar volume"><option value="0">Desligado</option><option value="-14">-14 LUFS (streaming)</option><option value="-16">-16 LUFS (podcast)</option><option value="-23">-23 LUFS (TV)</option></select></div>
+              <div><div class="lbl">Velocidade</div><select id="conv-fx-speed" class="sel" aria-label="Velocidade"><option value="0.5">0,5x</option><option value="0.75">0,75x</option><option value="1" selected>1x (normal)</option><option value="1.25">1,25x</option><option value="1.5">1,5x</option><option value="2">2x</option></select></div>
+              <div><div class="lbl">Tom (semitons)</div><input type="number" class="inp mono" id="conv-fx-pitch" min="-12" max="12" step="1" value="0" aria-label="Tom em semitons"></div>
+            </div>
+            <div class="rows">
+              <div class="row"><div class="rt"><span>Cortar silêncio</span><small>Remove o silêncio do começo e do fim</small></div><label class="switch-sm"><input type="checkbox" id="conv-fx-silence" aria-label="Cortar silêncio"><span class="slider"></span></label></div>
+              <div class="row"><div class="rt"><span>Gerar GIF animado</span><small>Só com saída de vídeo; sem áudio, 480 px de largura</small></div><label class="switch-sm"><input type="checkbox" id="conv-fx-gif" aria-label="Gerar GIF"><span class="slider"></span></label></div>
+              <div class="row"><div class="rt"><span>Queimar legenda no vídeo</span><small id="conv-fx-subs-name">Nenhuma legenda escolhida</small></div><div class="limit"><button type="button" class="btn-ghost btn-sm" id="conv-fx-subs-pick">Escolher</button><button type="button" class="btn-ghost btn-sm hidden" id="conv-fx-subs-clear">Remover</button></div></div>
+              <div class="row" id="whisper-row"><div class="rt"><span>Gerar legenda com IA (.srt)</span><small id="whisper-status">Transcrição local com Whisper — nada sai do seu PC</small></div>
+                <div class="limit"><select id="conv-fx-wlang" class="sel sel-sm" aria-label="Idioma"><option value="auto">Detectar idioma</option><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="de">Alemão</option><option value="it">Italiano</option><option value="ja">Japonês</option></select>
+                <select id="conv-fx-wmodel" class="sel sel-sm" aria-label="Modelo"><option value="base">Base (~148 MB)</option><option value="small">Pequeno (~488 MB)</option></select>
+                <button type="button" class="btn-ghost btn-sm" id="btn-whisper">Gerar</button></div></div>
+              <div class="row"><div class="rt"><span>Extrair um quadro (PNG)</span><small>Informe o tempo; no lugar de converter, salva só essa imagem</small></div><input type="text" class="inp inp-sm mono" id="conv-fx-frame" placeholder="00:01:30" style="width:100px" autocomplete="off" aria-label="Tempo do quadro"></div>
+            </div>
+          </details>
           <div class="est"><span class="lb">Saída estimada</span><b id="conv-est">—</b><span id="conv-est-note" class="by"></span></div>
 
           <div class="action-row cta">
@@ -792,6 +850,15 @@
           <div><h2>Histórico</h2><p id="history-count"></p></div>
           <button id="btn-clear-history" class="btn-ghost btn-sm btn-danger-soft"><svg class="i"><use href="#i-trash"/></svg>Limpar tudo</button>
         </div>
+        <details class="card libcard" id="library-card" open>
+          <summary class="libhead"><span class="tile"><svg class="i"><use href="#i-folder"/></svg></span><div><h3>Biblioteca</h3><p id="library-count">Arquivos baixados, analisados automaticamente</p></div></summary>
+          <div class="libtools">
+            <label class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="library-search" placeholder="Buscar na biblioteca…" autocomplete="off" spellcheck="false" aria-label="Buscar na biblioteca"></label>
+            <select id="library-type" class="sel sel-sm" aria-label="Tipo"><option value="">Vídeo e Áudio</option><option value="video">Só Vídeos</option><option value="audio">Só Áudios</option></select>
+          </div>
+          <div id="library-list" class="liblist"></div>
+          <p id="library-empty" class="note hidden">Nada na biblioteca ainda. Os próximos downloads aparecem aqui sozinhos.</p>
+        </details>
         <label class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="history-search" placeholder="Buscar por título ou link…" autocomplete="off" spellcheck="false" aria-label="Buscar no histórico"></label>
         <div class="history-filters hfilters">
           <select id="history-status-filter" class="sel sel-sm" aria-label="Status">
@@ -866,6 +933,14 @@
               </div>
               <label class="switch-sm"><input type="checkbox" id="ui-halloween-toggle" aria-label="Tema temporário de Halloween"><span class="slider"></span></label>
             </div>
+            <div class="row row-natal">
+              <span class="rtile" style="background:oklch(.62 .22 25 / .2);color:oklch(.8 .18 150)">🎄</span>
+              <div class="rt">
+                <span>Tema de Natal <span class="pill-natal">Temporário</span></span>
+                <small id="ui-natal-hint">Ativado automaticamente no Natal (1 dez – 06 jan)</small>
+              </div>
+              <label class="switch-sm"><input type="checkbox" id="ui-natal-toggle" aria-label="Tema temporário de Natal"><span class="slider"></span></label>
+            </div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-globe"/></svg></span><div class="rt"><span>Cor por plataforma</span><small>Ao colar um link, o fundo e os brilhos assumem a cor do YouTube, Spotify, TikTok… Desligado, tudo fica na cor de destaque.</small></div><label class="switch-sm"><input type="checkbox" id="ui-plat-tint" checked aria-label="Cor por plataforma"><span class="slider"></span></label></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-zap"/></svg></span><div class="rt"><span>Fundo animado</span><small>Malha de gradiente em movimento lento</small></div><label class="switch-sm"><input type="checkbox" id="ui-bg-anim" checked aria-label="Fundo animado"><span class="slider"></span></label></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-pause"/></svg></span><div class="rt"><span>Reduzir movimento</span><small>Desliga animações e transições (o app também respeita a opção do Windows)</small></div><label class="switch-sm"><input type="checkbox" id="ui-reduce" aria-label="Reduzir movimento"><span class="slider"></span></label></div>
@@ -885,6 +960,12 @@
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-kbd"/></svg></span><div class="rt"><span>Atalho global <span id="settings-shortcut-label" class="dim">(Ctrl+Shift+D)</span></span><small>Cole o link e abra o app de qualquer lugar — funciona mesmo minimizado ou em segundo plano</small></div><label class="switch-sm"><input type="checkbox" id="settings-global-shortcut" checked aria-label="Atalho global"><span class="slider"></span></label></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-gauge"/></svg></span><div class="rt"><span>Limite de velocidade por download</span><small>Vazio ou 0 = sem limite. Útil pra baixar em segundo plano sem engasgar o resto da internet. Vale por download — com 3 paralelos, o consumo total é até 3× esse valor.</small></div>
               <div class="limit"><input type="number" class="inp inp-sm mono" id="settings-limit-rate" min="0" step="0.5" placeholder="sem limite" aria-label="Limite de velocidade"><select id="settings-limit-unit" class="sel sel-sm sel-xs" aria-label="Unidade"><option value="M">MB/s</option><option value="K">KB/s</option></select></div></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-refresh"/></svg></span><div class="rt"><span>Atualizar yt-dlp e FFmpeg ao abrir</span><small>Baixa sozinho o yt-dlp e o FFmpeg mais recentes (o FFmpeg tem ~100 MB, só na primeira vez), sem interromper downloads em andamento</small></div><label class="switch-sm"><input type="checkbox" id="settings-auto-tools" aria-label="Atualizar ferramentas ao abrir"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-gauge"/></svg></span><div class="rt"><span>Limite único para todos os downloads</span><small>Em vez de valer por download, o limite acima é dividido entre todos os downloads em paralelo</small></div><label class="switch-sm"><input type="checkbox" id="settings-global-limit" aria-label="Limite único para todos os downloads"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-zap"/></svg></span><div class="rt"><span>Modo Jogo</span><small>Quando um jogo da lista abrir, limita a banda, deixa só um download por vez e baixa a prioridade</small></div>
+              <select id="settings-game-mode" class="sel sel-sm" aria-label="Modo Jogo"><option value="off">Desligado</option><option value="auto">Automático (por lista de jogos)</option></select></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-list"/></svg></span><div class="rt"><span>Jogos e limite no Modo Jogo</span><small>Executáveis separados por vírgula (ex.: cs2.exe, valorant.exe) e o limite em MB/s</small></div>
+              <div class="limit"><input type="text" class="inp inp-sm mono" id="settings-game-exes" placeholder="cs2.exe, valorant.exe" style="width:170px" aria-label="Executáveis dos jogos"><input type="number" class="inp inp-sm mono" id="settings-game-limit" min="0.1" step="0.5" placeholder="2" style="width:70px" aria-label="Limite no Modo Jogo em MB/s"></div></div>
           </div>
         </div>
 
@@ -901,6 +982,11 @@
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-skip"/></svg></span><div class="rt"><span>SponsorBlock</span><small>Pula trechos marcados pela comunidade, só YouTube</small></div>
               <select id="settings-sponsorblock" class="sel sel-sm" aria-label="SponsorBlock"><option value="off">Não pular nada</option><option value="sponsor">Só publicidade</option><option value="all">Publicidade, intro, fim e autopromoção</option></select></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-list"/></svg></span><div class="rt"><span>Gravar capítulos e informações</span><small>Capítulos, título e canal dentro do arquivo</small></div><label class="switch-sm"><input type="checkbox" id="settings-embed-chapters" checked aria-label="Gravar capítulos"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-list"/></svg></span><div class="rt"><span>Limpar títulos</span><small>Remove "(Official Video)", "[4K]", "(Lyrics)" do nome do arquivo</small></div><label class="switch-sm"><input type="checkbox" id="settings-clean-titles" aria-label="Limpar títulos"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-list"/></svg></span><div class="rt"><span>Um arquivo por capítulo</span><small>Além do arquivo inteiro, salva cada capítulo separado em uma subpasta</small></div><label class="switch-sm"><input type="checkbox" id="settings-split-chapters" aria-label="Um arquivo por capítulo"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-image"/></svg></span><div class="rt"><span>Capa quadrada (1:1) no MP3</span><small>Recorta o centro da miniatura antes de embutir no áudio</small></div><label class="switch-sm"><input type="checkbox" id="settings-square-cover" aria-label="Capa quadrada"><span class="slider"></span></label></div>
+            <div class="row"><span class="rtile"><svg class="i"><use href="#i-video"/></svg></span><div class="rt"><span>Transmissões ao vivo</span><small>Como baixar lives e estreias agendadas</small></div>
+              <select id="settings-live-mode" class="sel sel-sm" aria-label="Transmissões ao vivo"><option value="now">Do momento atual</option><option value="start">Desde o início</option><option value="wait">Esperar a estreia começar</option></select></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-image"/></svg></span><div class="rt"><span>Embutir miniatura no vídeo</span><small>Salva a capa oficial dentro dos metadados do arquivo MP4/MKV</small></div><label class="switch-sm"><input type="checkbox" id="settings-embed-thumbnail" checked aria-label="Embutir miniatura no vídeo"><span class="slider"></span></label></div>
             <div class="row"><span class="rtile"><svg class="i"><use href="#i-video"/></svg></span><div class="rt"><span>Codec de vídeo preferido</span><small>Auto usa o melhor disponível (muitas vezes AV1); H.264 tem maior compatibilidade</small></div>
               <select id="settings-video-codec" class="sel sel-sm" aria-label="Codec de vídeo preferido"><option value="auto">Automático (Padrão)</option><option value="h264">H.264 / AVC (Mais compatível)</option><option value="vp9">VP9</option><option value="av1">AV1</option></select></div>
@@ -923,6 +1009,13 @@
           <pre id="update-log" class="log log-box hidden"></pre>
         </div>
 
+        <!-- Componentes -->
+        <div class="card" id="cf-comp">
+          <div class="cardhead"><span class="tile"><svg class="i"><use href="#i-video"/></svg></span><div><h3>FFmpeg completo</h3><p>Necessário para gerar legendas com IA (Whisper). Baixado sob demanda e verificado por checksum.</p></div></div>
+          <div class="rows">
+            <div class="row"><div class="rt"><span id="comp-version">Verificando…</span><small id="comp-detail"></small></div><div class="limit"><button type="button" class="btn-ghost btn-sm" id="btn-comp-install">Instalar FFmpeg 9.1 (~100 MB)</button><button type="button" class="btn-ghost btn-sm btn-danger-soft hidden" id="btn-comp-remove">Remover</button></div></div>
+          </div>
+        </div>
         <!-- Extensão -->
         <div class="card" id="cf-ext">
           <div class="cardhead"><span class="tile"><svg class="i"><use href="#i-puzzle"/></svg></span><div><h3>Extensão do navegador</h3><p>Botão nos sites e login do YouTube</p></div></div>

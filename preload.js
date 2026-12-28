@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Progress events
   onDownloadProgress: (cb) => ipcRenderer.on('download-progress', (_, v) => cb(v)),
   onPlaylistProgress: (cb) => ipcRenderer.on('playlist-progress',  (_, d) => cb(d)),
+  onGameMode:         (cb) => ipcRenderer.on('game-mode', (_, d) => cb(d)),
+  getGameMode:        () => ipcRenderer.invoke('get-game-mode'),
   onUpdateLog:        (cb) => ipcRenderer.on('update-log',         (_, t) => cb(t)),
   // Per-download progress (for parallel queue)
   onDownloadProgressById: (id, cb) => { const ch = `download-progress-${id}`; ipcRenderer.on(ch, (_, d) => cb(d)); },
@@ -41,6 +43,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Caminho real de um arquivo arrastado pra janela (File.path não existe mais no Electron novo)
   pathForFile:       (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
   convertMedia:      (o) => ipcRenderer.invoke('convert-media', o),
+  analyzeMedia:      (o) => ipcRenderer.invoke('analyze-media', o),
+  libraryList:       (q) => ipcRenderer.invoke('library-list', q),
+  libraryAnalyze:    (id) => ipcRenderer.invoke('library-analyze', id),
+  libraryReveal:     (id) => ipcRenderer.invoke('library-reveal', id),
+  libraryOpen:       (id) => ipcRenderer.invoke('library-open', id),
+  libraryRemove:     (o) => ipcRenderer.invoke('library-remove', o),
+  libraryMedia:      (o) => ipcRenderer.invoke('library-media', o),
+  onLibraryUpdated:  (cb) => ipcRenderer.on('library-updated', () => cb()),
+  ffmpegComponentStatus:  () => ipcRenderer.invoke('ffmpeg-component-status'),
+  ffmpegComponentInstall: () => ipcRenderer.invoke('ffmpeg-component-install'),
+  ffmpegComponentRemove:  () => ipcRenderer.invoke('ffmpeg-component-remove'),
+  onComponentProgress:    (cb) => ipcRenderer.on('component-progress', (_, d) => cb(d)),
+  whisperStatus:          () => ipcRenderer.invoke('whisper-status'),
+  whisperDownloadModel:   (o) => ipcRenderer.invoke('whisper-download-model', o),
+  whisperTranscribe:      (o) => ipcRenderer.invoke('whisper-transcribe', o),
+  whisperCancel:          () => ipcRenderer.invoke('whisper-cancel'),
+  onWhisperProgress:      (cb) => ipcRenderer.on('whisper-progress', (_, d) => cb(d)),
+  chooseSubtitleFile: () => ipcRenderer.invoke('choose-subtitle-file'),
   cancelConvert:     (id) => ipcRenderer.invoke('cancel-convert', id),
   onConvertProgress: (cb) => ipcRenderer.on('convert-progress', (_, d) => cb(d)),
   detectGpuEncoders: () => ipcRenderer.invoke('detect-gpu-encoders'),
@@ -84,6 +104,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Checagem automática de yt-dlp desatualizado
   checkYtdlpVersion:   () => ipcRenderer.invoke('check-ytdlp-version'),
+  onToolsUpdated: (cb) => ipcRenderer.on('tools-updated', (_, d) => cb(d)),
   onYtdlpUpdateStatus: (cb) => ipcRenderer.on('ytdlp-update-status', (_, d) => cb(d)),
 
   // Detecção de duplicado (link já baixado com sucesso antes)

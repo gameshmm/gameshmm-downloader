@@ -172,3 +172,12 @@ describe('lib/media-utils', () => {
     assert.equal(mu.formatCountdownMs(12 * 1000), 'em 12s');
   });
 });
+
+it('isTransientError separa falhas passageiras das definitivas', () => {
+  const { isTransientError } = mu;
+  assert.equal(isTransientError('HTTP Error 429: Too Many Requests'), true);
+  assert.equal(isTransientError('Read timed out'), true);
+  assert.equal(isTransientError('Video unavailable: private video'), false);
+  assert.equal(isTransientError('Sem espaço em disco'), false);
+  assert.equal(isTransientError(''), false);
+});

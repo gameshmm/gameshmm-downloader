@@ -7,6 +7,9 @@ const {
   AUDIO_FORMATS,
   fmtSizeShort,
   formatCountdownMs,
+  drmSiteName,
+  isTransientError,
+  RETRY_DELAYS_MS,
 } = window.__gdlMedia;
 function srcHue(url) { const t = detectSource(url)?.type; return SRC_HUE[t] != null ? SRC_HUE[t] : 300; }
 const ICO = (id, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
@@ -64,6 +67,25 @@ function showErrorToast(result) {
     showToast(result.error, 'error', 11000, {
       label: 'Abrir Segurança do Windows',
       onClick: async () => { await window.electronAPI.openWindowsSecurity(); }
+    });
+  } else if (result.errorAction === 'update_ytdlp') {
+    showToast(result.error, 'error', 11000, {
+      label: 'Atualizar yt-dlp',
+      pendingLabel: 'Atualizando...',
+      onClick: async () => {
+        const u = await window.electronAPI.updateYtdlp?.();
+        showToast(u?.success === false ? (u.error || 'Não consegui atualizar o yt-dlp.') : 'yt-dlp atualizado. Tente baixar de novo.', u?.success === false ? 'error' : 'success', 5000);
+      }
+    });
+  } else if (result.errorAction === 'login') {
+    showToast(result.error, 'error', 11000, {
+      label: 'Conectar conta',
+      onClick: async () => { document.querySelector('.tab[data-tab="settings"]')?.click(); }
+    });
+  } else if (result.errorAction === 'change_destination') {
+    showToast(result.error, 'error', 11000, {
+      label: 'Abrir Configurações',
+      onClick: async () => { document.querySelector('.tab[data-tab="settings"]')?.click(); }
     });
   } else {
     showToast(result.error, 'error');
@@ -213,7 +235,7 @@ document.querySelectorAll('.tab').forEach(btn => {
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
     btn.classList.add('active');
     document.getElementById(`tab-${btn.dataset.tab}`).classList.remove('hidden');
-    if (btn.dataset.tab === 'history') renderHistory();
+    if (btn.dataset.tab === 'history') { renderHistory(); renderLibrary(); }
     if (btn.dataset.tab === 'settings') { loadSettingsUI(); refreshRuntimeStatus(); }
     // Volta o cursor pro campo de link: era um clique obrigatório a cada
     // ida e volta entre as abas.
@@ -416,6 +438,11 @@ async function fetchInfo() {
     showToast('Cole um link começando com http:// ou https://.', 'warning');
     return;
   }
+  const drm = drmSiteName(url);
+  if (drm) {
+    showToast(`${drm} usa proteção DRM — o yt-dlp não consegue baixar conteúdo daqui.`, 'error', 7000);
+    return;
+  }
   currentUrl = url;
   currentSource = detectSource(url);
   resetDownloadState();
@@ -571,6 +598,32 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || !modalStack.length) return;
   closeModal(modalStack[modalStack.length - 1].el);
 });
+// Janela de atalhos (?) e Ctrl+Enter para baixar.
+document.getElementById('shortcuts-close')?.addEventListener('click', () => closeModal(document.getElementById('shortcuts-modal')));
+document.addEventListener('keydown', e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  if (e.key === '?' && !typing && !modalStack.length) {
+    e.preventDefault();
+    openModal(document.getElementById('shortcuts-modal'));
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !modalStack.length) {
+    const tab = document.querySelector('.tab.active')?.dataset.tab;
+    const btn = document.getElementById('btn-download');
+    if (tab === 'download' && btn && !btn.disabled && btn.offsetParent !== null) { e.preventDefault(); btn.click(); }
+  }
+});
+// Atalhos: Ctrl+L foca o link, Ctrl+1..5 troca de aba, Ctrl+, abre Config.
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || modalStack.length) return;
+  const tabs = ['download', 'converter', 'queue', 'history', 'settings'];
+  let tab = null;
+  if (/^[1-5]$/.test(e.key)) tab = tabs[Number(e.key) - 1];
+  else if (e.key === ',') tab = 'settings';
+  else if (e.key.toLowerCase() === 'l') tab = 'download';
+  if (!tab) return;
+  e.preventDefault();
+  document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+  if (tab === 'download' && e.key.toLowerCase() === 'l') { urlInput.focus(); urlInput.select(); }
+}, true);
 document.querySelectorAll('.modal-overlay').forEach(ov => {
   ov.addEventListener('mousedown', e => { if (e.target === ov) closeModal(ov); });
 });
@@ -740,6 +793,8 @@ btnDownload.addEventListener('click', async () => {
       downloadId: dlId,
       formatId: selectedFormatId,
       formatHasAudio: selectedFormatHasAudio,
+      sectionStart: document.getElementById('dl-trim-start')?.value.trim() || '',
+      sectionEnd: document.getElementById('dl-trim-end')?.value.trim() || '',
       title: document.getElementById('video-title').textContent
     });
   } catch (e) {
@@ -1562,6 +1617,16 @@ btnRetryErrors.addEventListener('click', () => {
   showToast(`${n} ${n === 1 ? 'item voltou' : 'itens voltaram'} pra fila — clique em "Iniciar Fila".`, 'info', 3500);
 });
 
+// Modo Jogo: ligado pelo main quando um jogo da lista está aberto.
+let gameModeOn = false;
+window.electronAPI.getGameMode?.().then(g => { gameModeOn = !!g?.active; }).catch(() => {});
+window.electronAPI.onGameMode?.((g) => {
+  gameModeOn = !!g?.active;
+  showToast(gameModeOn
+    ? `Modo Jogo ligado${g.game ? ` (${g.game})` : ''}: banda limitada e um download por vez.`
+    : 'Modo Jogo desligado: downloads voltaram ao normal.', 'info', 4500);
+});
+
 // Enquanto pausada, os workers ficam parados aqui entre um item e outro.
 function waitWhileQueuePaused() {
   if (!queuePaused) return Promise.resolve();
@@ -1571,9 +1636,11 @@ function waitWhileQueuePaused() {
   });
 }
 
-async function runQueueWorker(pending, folder, doneRef) {
+async function runQueueWorker(pending, folder, doneRef, workerIndex = 0) {
   while (true) {
     await waitWhileQueuePaused();
+    // Modo Jogo: só o primeiro worker segue; os outros esperam o jogo fechar.
+    while (gameModeOn && workerIndex > 0 && !queueCanceled && pending.length) await new Promise(res => setTimeout(res, 1000));
     if (queueCanceled) break;
     const item = pending.shift();
     if (!item) break;
@@ -1593,6 +1660,7 @@ async function runQueueWorker(pending, folder, doneRef) {
 
     try {
       const srcType = detectSource(item.url)?.type;
+      const runOnce = async () => {
       let result;
       if (item.isSpotify || srcType === 'spotify') {
         const spFmt = item.spFormat || (['mp3', 'flac', 'm4a', 'ogg'].includes(String(item.format || '').toLowerCase()) ? item.format : 'mp3');
@@ -1633,6 +1701,18 @@ async function runQueueWorker(pending, folder, doneRef) {
           title: item.title,
           silentGlobalProgress: true,
         });
+      }
+      return result;
+      };
+      let result = await runOnce();
+      // Retry automático (2s, 8s, 30s) só para falhas passageiras de rede/servidor.
+      for (let n = 0; n < RETRY_DELAYS_MS.length; n++) {
+        if (result?.success || queueCanceled) break;
+        if (!isTransientError(`${result?.error || ''} ${result?.technicalDetails || ''}`)) break;
+        updateQueueItem(dlId, { percent: 0, speed: '', eta: `Falha de rede — tentando de novo (${n + 1}/${RETRY_DELAYS_MS.length})...` });
+        await new Promise(r => setTimeout(r, RETRY_DELAYS_MS[n]));
+        if (queueCanceled || !downloadQueue.some(i => i.id === dlId)) break;
+        result = await runOnce();
       }
       if (!result?.success && !queueCanceled) doneRef.errors++;
       updateQueueItem(dlId, {
@@ -1744,8 +1824,8 @@ async function startQueueWithFolder(providedFolder = null, { isScheduled = false
   queueText.textContent = `0 / ${pending.length} concluídos — ${concurrency} paralelos`;
   renderQueue();
 
-  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, () =>
-    runQueueWorker(pending, folder, doneRef)
+  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, (_, i) =>
+    runQueueWorker(pending, folder, doneRef, i)
   );
   await Promise.all(workers);
 
@@ -2000,6 +2080,180 @@ const settingsSubsAuto      = document.getElementById('settings-subs-auto');
 const settingsSubsExtra     = document.getElementById('settings-subs-extra');
 const settingsSubsAutoRow   = document.getElementById('settings-subs-auto-row');
 const settingsSponsorblock  = document.getElementById('settings-sponsorblock');
+// ── Biblioteca ────────────────────────────────────────────────────────────────
+const libList = document.getElementById('library-list');
+const libSearch = document.getElementById('library-search');
+const libType = document.getElementById('library-type');
+let libTimer = null;
+const libBytes = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+function libCardHtml(e) {
+  const a = e.analysis;
+  const i = a?.info;
+  const tech = [];
+  if (i?.format) tech.push(i.format);
+  if (i?.video?.codec) tech.push(`${i.video.codec}${i.video.width ? ' ' + i.video.width + '×' + i.video.height : ''}`);
+  if (i?.audio?.codec) tech.push(`${i.audio.codec}${i.audio.sampleRate ? ' ' + Math.round(i.audio.sampleRate / 1000) + ' kHz' : ''}${i.audio.bitrate ? ' · ' + i.audio.bitrate + ' kbps' : ''}`);
+  if (e.size) tech.push(libBytes(e.size));
+  const badges = [];
+  if (a?.loudness && Number.isFinite(a.loudness.integrated)) badges.push(`<span class="lbadge">${a.loudness.integrated.toFixed(1)} LUFS</span>`);
+  if (a?.cutoff?.known) badges.push(a.cutoff.lossy ? `<span class="lbadge warn" title="${escapeHtml(a.cutoff.text)}">Fonte com perdas</span>` : `<span class="lbadge ok" title="${escapeHtml(a.cutoff.text)}">Agudos OK</span>`);
+  if (!a && e.exists) badges.push('<span class="lbadge dim">Analisando…</span>');
+  if (a && a.ok === false) badges.push('<span class="lbadge dim">Sem análise</span>');
+  if (!e.exists) badges.push('<span class="lbadge warn">Arquivo movido ou apagado</span>');
+  return `
+    <div class="libitem${e.exists ? '' : ' missing'}" data-id="${e.id}">
+      <div class="libtop">
+        <div class="mini${e.mode === 'audio' ? ' sq' : ''}" style="--ah:${srcHue(e.url)}" aria-hidden="true"></div>
+        <div class="history-info"><div class="history-title">${escapeHtml(e.title)}</div><div class="history-meta">${escapeHtml(tech.join(' · ') || e.path)}</div></div>
+        <div class="libbadges">${badges.join('')}</div>
+      </div>
+      ${a?.hasWave ? `<img class="libwave" alt="Forma de onda" data-wave="${e.id}">` : ''}
+      <div class="libact">
+        <button class="btn-ghost btn-sm" data-act="open" ${e.exists ? '' : 'disabled'}>Abrir</button>
+        <button class="btn-ghost btn-sm" data-act="reveal" ${e.exists ? '' : 'disabled'}>Mostrar na pasta</button>
+        ${a?.hasAudio ? `<button class="btn-ghost btn-sm" data-act="spec" ${e.exists ? '' : 'disabled'}>Espectrograma</button>` : ''}
+        <button class="btn-ghost btn-sm" data-act="reanalyze" ${e.exists ? '' : 'disabled'}>Reanalisar</button>
+        <button class="btn-ghost btn-sm btn-danger-soft" data-act="remove">Remover da lista</button>
+      </div>
+      <img class="libspec hidden" alt="Espectrograma" data-spec="${e.id}">
+    </div>`;
+}
+
+async function renderLibrary() {
+  if (!libList) return;
+  const items = await window.electronAPI.libraryList({ text: libSearch?.value || '', mode: libType?.value || '' });
+  const total = (await window.electronAPI.libraryList({})).length;
+  document.getElementById('library-count').textContent = total ? `${total} arquivo${total > 1 ? 's' : ''}${items.length !== total ? ` · ${items.length} no filtro` : ''}` : 'Arquivos baixados, analisados automaticamente';
+  document.getElementById('library-empty').classList.toggle('hidden', items.length > 0);
+  libList.innerHTML = items.map(libCardHtml).join('');
+  libList.querySelectorAll('img[data-wave]').forEach(async img => { const u = await window.electronAPI.libraryMedia({ id: img.dataset.wave, kind: 'wave' }); if (u) img.src = u; else img.remove(); });
+}
+
+libList?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const id = btn.closest('.libitem').dataset.id;
+  const act = btn.dataset.act;
+  if (act === 'open') { const err = await window.electronAPI.libraryOpen(id); if (err) showToast(err, 'error'); }
+  else if (act === 'reveal') window.electronAPI.libraryReveal(id);
+  else if (act === 'reanalyze') { await window.electronAPI.libraryAnalyze(id); showToast('Analisando…', 'info', 1800); renderLibrary(); }
+  else if (act === 'remove') { await window.electronAPI.libraryRemove({ id, deleteFile: false }); renderLibrary(); }
+  else if (act === 'spec') {
+    const img = btn.closest('.libitem').querySelector('.libspec');
+    if (!img.classList.contains('hidden')) { img.classList.add('hidden'); return; }
+    btn.disabled = true; btn.textContent = 'Gerando…';
+    const u = await window.electronAPI.libraryMedia({ id, kind: 'spec' });
+    btn.disabled = false; btn.textContent = 'Espectrograma';
+    if (u) { img.src = u; img.classList.remove('hidden'); } else showToast('Não consegui gerar o espectrograma.', 'error');
+  }
+});
+libSearch?.addEventListener('input', () => { clearTimeout(libTimer); libTimer = setTimeout(renderLibrary, 200); });
+libType?.addEventListener('change', renderLibrary);
+window.electronAPI.onLibraryUpdated(() => { if (document.querySelector('.tab.active')?.dataset.tab === 'history') renderLibrary(); });
+
+// ── Componente FFmpeg + Whisper ───────────────────────────────────────────────
+async function refreshFfmpegComponent() {
+  const vEl = document.getElementById('comp-version');
+  if (!vEl) return;
+  const st = await window.electronAPI.ffmpegComponentStatus();
+  vEl.textContent = st.version ? `FFmpeg em uso: ${st.version.split(' ')[0]}` : 'FFmpeg não encontrado';
+  document.getElementById('comp-detail').textContent = st.whisper ? 'Filtro Whisper disponível ✓' : `Sem Whisper nesta versão. A versão ${st.target} completa adiciona esse recurso.`;
+  document.getElementById('btn-comp-install').classList.toggle('hidden', !!st.whisper && st.managedInstalled);
+  document.getElementById('btn-comp-remove').classList.toggle('hidden', !st.managedInstalled);
+}
+document.getElementById('btn-comp-install')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-comp-install');
+  btn.disabled = true;
+  const off = (d) => { if (!d.what) btn.textContent = d.stage === 'extract' ? 'Extraindo…' : `Baixando… ${d.percent || 0}%`; };
+  window.electronAPI.onComponentProgress(off);
+  const r = await window.electronAPI.ffmpegComponentInstall();
+  btn.disabled = false; btn.textContent = 'Instalar FFmpeg 9.1 (~100 MB)';
+  showToast(r.success ? (r.whisper ? 'FFmpeg instalado — Whisper disponível.' : 'FFmpeg instalado, mas essa versão não tem o filtro Whisper.') : (r.error || 'Falha na instalação.'), r.success ? 'success' : 'error', 6000);
+  refreshFfmpegComponent();
+});
+document.getElementById('btn-comp-remove')?.addEventListener('click', async () => {
+  const r = await window.electronAPI.ffmpegComponentRemove();
+  if (r.success) showToast('Voltou ao FFmpeg embutido.', 'info', 3000);
+  else showToast(r.error || 'Não consegui remover o FFmpeg.', 'error', 6000);
+  refreshFfmpegComponent();
+});
+document.querySelector('.tab[data-tab="settings"]')?.addEventListener('click', refreshFfmpegComponent);
+
+let whisperRunning = false;
+document.getElementById('btn-whisper')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-whisper');
+  if (whisperRunning) { btn.disabled = true; await window.electronAPI.whisperCancel(); return; }
+  const statusEl = document.getElementById('whisper-status');
+  if (!convFilePath) { showToast('Escolha um arquivo primeiro.', 'warning'); return; }
+  const model = document.getElementById('conv-fx-wmodel').value;
+  const language = document.getElementById('conv-fx-wlang').value;
+  const st = await window.electronAPI.whisperStatus();
+  if (!st.available) { showToast('Esse recurso precisa do FFmpeg completo: Configurações → FFmpeg completo → Instalar.', 'warning', 7000); return; }
+  btn.disabled = true;
+  try {
+    if (!st.models[model]) {
+      if (!confirm(`Baixar o modelo "${st.labels[model]}" para transcrever? O download é feito uma vez e fica no seu PC.`)) return;
+      statusEl.textContent = 'Baixando o modelo… 0%';
+      const off = (d) => { if (d.what === 'whisper') statusEl.textContent = `Baixando o modelo… ${d.percent || 0}%`; };
+      window.electronAPI.onComponentProgress(off);
+      const dl = await window.electronAPI.whisperDownloadModel({ model });
+      if (!dl.success) { showToast(dl.error || 'Não consegui baixar o modelo.', 'error'); return; }
+    }
+    statusEl.textContent = 'Transcrevendo… 0%';
+    whisperRunning = true; btn.textContent = 'Cancelar'; btn.disabled = false;
+    window.electronAPI.onWhisperProgress((d) => { statusEl.textContent = `Transcrevendo… ${d.percent || 0}%`; });
+    const r = await window.electronAPI.whisperTranscribe({ inputPath: convFilePath, language, model });
+    if (r.success) { showToast('Legenda salva ao lado do arquivo original.', 'success', 5000); statusEl.textContent = `Salvo: ${r.outPath.split(/[\\/]/).pop()}`; }
+    else { showToast(r.error || 'Falha na transcrição.', r.canceled ? 'info' : 'error', r.canceled ? 3000 : 7000); statusEl.textContent = 'Transcrição local com Whisper — nada sai do seu PC'; }
+  } finally { whisperRunning = false; btn.textContent = 'Gerar'; btn.disabled = false; }
+});
+
+document.getElementById('btn-analyze')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-analyze');
+  if (!convFilePath) { showToast('Escolha um arquivo primeiro.', 'warning'); return; }
+  btn.disabled = true; btn.textContent = 'Analisando...';
+  try {
+    const res = await window.electronAPI.analyzeMedia({ filePath: convFilePath });
+    if (!res?.success) { showToast(res?.error || 'Não consegui analisar.', 'error'); return; }
+    const box = document.getElementById('an-result');
+    box.classList.remove('hidden');
+    const f = (v, u) => (Number.isFinite(v) ? `${v.toFixed(1)} ${u}` : '—');
+    document.getElementById('an-lufs').textContent = f(res.loudness?.integrated, 'LUFS');
+    document.getElementById('an-tp').textContent = f(res.loudness?.truePeak, 'dBTP');
+    document.getElementById('an-lra').textContent = f(res.loudness?.range, 'LU');
+    document.getElementById('an-cutoff').textContent = res.hasAudio ? (res.cutoff?.text || '') : 'Esse arquivo não tem faixa de áudio.';
+    for (const [id, src] of [['an-wave', res.waveform], ['an-spec', res.spectrogram]]) {
+      const img = document.getElementById(id);
+      if (src) { img.src = src; img.classList.remove('hidden'); } else img.classList.add('hidden');
+    }
+  } catch (e) {
+    showToast(e?.message || 'Falha na análise.', 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Analisar';
+  }
+});
+let convSubsPath = '';
+document.getElementById('conv-fx-subs-pick')?.addEventListener('click', async () => {
+  const f = await window.electronAPI.chooseSubtitleFile();
+  if (!f) return;
+  convSubsPath = f;
+  document.getElementById('conv-fx-subs-name').textContent = f.split(/[\\/]/).pop();
+  document.getElementById('conv-fx-subs-clear').classList.remove('hidden');
+});
+document.getElementById('conv-fx-subs-clear')?.addEventListener('click', () => {
+  convSubsPath = '';
+  document.getElementById('conv-fx-subs-name').textContent = 'Nenhuma legenda escolhida';
+  document.getElementById('conv-fx-subs-clear').classList.add('hidden');
+});
+const settingsSplitChapters = document.getElementById('settings-split-chapters');
+const settingsGlobalLimit   = document.getElementById('settings-global-limit');
+const settingsAutoTools     = document.getElementById('settings-auto-tools');
+const settingsGameMode      = document.getElementById('settings-game-mode');
+const settingsGameExes      = document.getElementById('settings-game-exes');
+const settingsGameLimit     = document.getElementById('settings-game-limit');
+const settingsSquareCover   = document.getElementById('settings-square-cover');
+const settingsLiveMode      = document.getElementById('settings-live-mode');
 const settingsEmbedChapters = document.getElementById('settings-embed-chapters');
 const settingsEmbedThumbnail = document.getElementById('settings-embed-thumbnail');
 const settingsOutputTemplate= document.getElementById('settings-output-template');
@@ -2042,7 +2296,16 @@ async function loadSettingsUI() {
   settingsSubsLangs.value = s.subsLangs || '';
   settingsSubsAuto.checked = s.subsAuto !== false;
   settingsSponsorblock.value = s.sponsorblock || 'off';
+  if (settingsSplitChapters) settingsSplitChapters.checked = !!s.splitChapters;
+  if (settingsGlobalLimit) settingsGlobalLimit.checked = !!s.globalLimit;
+  if (settingsAutoTools) settingsAutoTools.checked = s.autoUpdateTools !== false;
+  if (settingsGameMode) settingsGameMode.value = s.gameMode || 'off';
+  if (settingsGameExes) settingsGameExes.value = s.gameExes || '';
+  if (settingsGameLimit) settingsGameLimit.value = s.gameLimitMb || '';
+  if (settingsSquareCover) settingsSquareCover.checked = !!s.squareCover;
+  if (settingsLiveMode) settingsLiveMode.value = s.liveMode || 'now';
   settingsEmbedChapters.checked = s.embedChapters !== false;
+  { const ct = document.getElementById('settings-clean-titles'); if (ct) ct.checked = !!s.cleanTitles; }
   if (settingsEmbedThumbnail) settingsEmbedThumbnail.checked = s.embedThumbnail !== false;
   const settingsVideoCodec = document.getElementById('settings-video-codec');
   if (settingsVideoCodec) settingsVideoCodec.value = s.defaultVideoCodec || 'auto';
@@ -2090,7 +2353,16 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     subsLangs: settingsSubsLangs.value.trim(),
     subsAuto: settingsSubsAuto.checked,
     sponsorblock: settingsSponsorblock.value,
+    splitChapters: !!settingsSplitChapters?.checked,
+    globalLimit: !!settingsGlobalLimit?.checked,
+    autoUpdateTools: settingsAutoTools ? !!settingsAutoTools.checked : true,
+    gameMode: settingsGameMode?.value || 'off',
+    gameExes: settingsGameExes?.value.trim() || '',
+    gameLimitMb: Number(settingsGameLimit?.value) > 0 ? Number(settingsGameLimit.value) : 0,
+    squareCover: !!settingsSquareCover?.checked,
+    liveMode: settingsLiveMode?.value || 'now',
     embedChapters: settingsEmbedChapters.checked,
+    cleanTitles: !!document.getElementById('settings-clean-titles')?.checked,
     embedThumbnail: settingsEmbedThumbnail ? settingsEmbedThumbnail.checked : true,
     defaultVideoCodec: document.getElementById('settings-video-codec')?.value || 'auto',
     embedMetadata: settingsEmbedChapters.checked,
@@ -2279,6 +2551,7 @@ function applyYtdlpUpdateStatus(status) {
   ytdlpNote.textContent = `Nova versão do yt-dlp disponível (${status.latest}) — você tem ${status.current}. Clique em "Verificar Atualização" abaixo; a atualização é baixada pra pasta do app e não pede administrador.`;
 }
 window.electronAPI.onYtdlpUpdateStatus(applyYtdlpUpdateStatus);
+window.electronAPI.onToolsUpdated?.((d) => showToast('Atualizado automaticamente: ' + d.updated.join(', '), 'success', 5000));
 
 loadSettingsUI();
 
@@ -2893,6 +3166,15 @@ if (btnConvPick) {
         trimStart: document.getElementById('conv-trim-start').value.trim(),
         trimEnd: document.getElementById('conv-trim-end').value.trim(),
         targetSizeMB: parseFloat(document.getElementById('conv-target-size').value) || null,
+        fx: {
+          loudnorm: Number(document.getElementById('conv-fx-loudnorm')?.value) || 0,
+          speed: Number(document.getElementById('conv-fx-speed')?.value) || 1,
+          pitch: Number(document.getElementById('conv-fx-pitch')?.value) || 0,
+          trimSilence: !!document.getElementById('conv-fx-silence')?.checked,
+          gif: !!document.getElementById('conv-fx-gif')?.checked,
+          burnSubs: convSubsPath || '',
+          frameAt: document.getElementById('conv-fx-frame')?.value.trim() || '',
+        },
         convertId: id
       });
     } catch (e) {

@@ -1,0 +1,20 @@
+{
+  "name": "gameshmm-downloader-installer",
+  "version": "1.0.0",
+  "description": "Instalador do gameshmm downloader",
+  "main": "main.js",
+  "author": "gameshmm",
+  "license": "MIT",
+  "build": {
+    "appId": "com.gameshmm.downloader.installer",
+    "productName": "gameshmm downloader installer",
+    "electronVersion": "41.10.7",
+    "directories": { "output": "../dist/installer" },
+    "files": ["main.js", "preload.js", "index.html", "assets/**"],
+    "extraResources": [{ "from": "payload/setup.exe", "to": "payload/setup.exe" }],
+    "icon": "assets/icon.ico",
+    "win": { "target": "portable", "artifactName": "gameshmm-downloader-instalador.${ext}" },
+    "npmRebuild": false,
+    "publish": null
+  }
+}

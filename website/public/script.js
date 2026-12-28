@@ -36,7 +36,7 @@ async function loadLatestRelease() {
     if (!res.ok) throw new Error('release fetch failed');
     const release = await res.json();
     const version = (release.tag_name || '').replace(/^v/, '');
-    const exeAsset = (release.assets || []).find(a => a.name.endsWith('.exe'));
+    const exeAsset = (release.assets || []).find(a => a.name === 'gameshmm-downloader-instalador.exe') || (release.assets || []).find(a => a.name.endsWith('.exe'));
     if (version) {
       const badge = $('#btn-version');
       badge.textContent = `v${version}`;

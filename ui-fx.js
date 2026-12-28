@@ -32,6 +32,22 @@
   }
   let halloweenActive = isHalloweenActive();
 
+  /* ── Tema Especial Temporário: Natal ───────────────────────────── */
+  const NATAL_HUE = 22; // Vermelho natalino
+  function isNatalSeason() {
+    const now = new Date();
+    const m = now.getMonth(); // 11 = Dezembro, 0 = Janeiro
+    const d = now.getDate();
+    return m === 11 || (m === 0 && d <= 6);
+  }
+  function isNatalActive() {
+    const mode = store.get('gdl.natal', 'auto');
+    if (mode === 'off') return false;
+    if (mode === 'on') return true;
+    return isNatalSeason();
+  }
+  let natalActive = isNatalActive();
+
   /* ── Preferências ─────────────────────────────────────────────── */
   const DEFAULT_H = 300;
   const prefs = {
@@ -45,13 +61,14 @@
   /* ── Matiz: caminha sempre pelo caminho mais curto (sem "volta ao arco-íris") ── */
   const PLAT_HUE = {
     youtube: 25, 'youtube-playlist': 25, spotify: 150, tiktok: 355, instagram: 8, twitter: 245,
-    facebook: 255, twitch: 295, soundcloud: 45, vimeo: 215, reddit: 38, dailymotion: 262,
+    facebook: 255, twitch: 295, soundcloud: 45, vimeo: 215, reddit: 38, dailymotion: 262, bandcamp: 195, kick: 140, bilibili: 230,
   };
   let cur = prefs.hue;       // valor acumulado (pode passar de 360 — oklch aceita)
   let platHue = null;
   let onDownloadTab = true;   // a cor da plataforma só tinge a aba Download (é onde o link vive)
   function applyHue() {
-    const base = halloweenActive && prefs.hue === DEFAULT_H ? HALLOWEEN_HUE : prefs.hue;
+    const themed = natalActive ? NATAL_HUE : (halloweenActive ? HALLOWEEN_HUE : null);
+    const base = themed != null && prefs.hue === DEFAULT_H ? themed : prefs.hue;
     const target = prefs.plat && platHue != null && onDownloadTab ? platHue : base;
     const delta = ((target - cur + 540) % 360) - 180;
     cur += delta;
@@ -98,6 +115,39 @@
     syncHalloween();
   });
   syncHalloween();
+
+  function syncNatal() {
+    natalActive = isNatalActive();
+    if (natalActive) {
+      root.setAttribute('data-natal', 'on');
+      root.removeAttribute('data-halloween'); // um tema festivo por vez
+      root.style.setProperty('--h', String(prefs.hue === DEFAULT_H ? NATAL_HUE : prefs.hue));
+    } else {
+      root.removeAttribute('data-natal');
+      if (halloweenActive) root.setAttribute('data-halloween', 'on');
+      root.style.setProperty('--h', String(prefs.hue === DEFAULT_H && halloweenActive ? HALLOWEEN_HUE : prefs.hue));
+    }
+    applyHue();
+
+    const toggle = byId('ui-natal-toggle');
+    if (toggle) toggle.checked = natalActive;
+    const hint = byId('ui-natal-hint');
+    if (hint) {
+      const mode = store.get('gdl.natal', 'auto');
+      if (mode === 'on') hint.textContent = 'Ativado manualmente. Desmarque para voltar ao modo normal.';
+      else if (mode === 'off') hint.textContent = 'Desativado. Marque para reativar o tema natalino.';
+      else hint.textContent = isNatalSeason()
+        ? 'Ativo temporariamente (1 dez – 06 jan). Volta ao normal sozinho depois!'
+        : 'Desativado fora da temporada. Ativa sozinho no próximo Natal.';
+    }
+  }
+  byId('ui-natal-toggle')?.addEventListener('change', (e) => {
+    const checked = !!e.target.checked;
+    const mode = checked ? (isNatalSeason() ? 'auto' : 'on') : (isNatalSeason() ? 'off' : 'auto');
+    store.set('gdl.natal', mode);
+    syncNatal();
+  });
+  syncNatal();
 
 
   const urlInput = $('#url-input');

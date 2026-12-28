@@ -58,9 +58,9 @@ Vimeo · Dailymotion · **e mais de 1000 outros sites** suportados pelo yt-dlp.
 
 ## 💾 Instalação
 
-1. Baixe o instalador mais recente (`.exe`) na página de
+1. Baixe o instalador mais recente (`gameshmm-downloader-instalador.exe`) na página de
    [Releases](https://github.com/gameshmm/gameshmm-downloader/releases/latest).
-2. Execute o instalador e siga o assistente (é possível escolher a pasta de instalação).
+2. Execute o instalador, escolha a pasta (se quiser) e clique em **Instalar** — não precisa de administrador.
 3. Pronto — o app cria atalhos na área de trabalho e no menu Iniciar, e se atualiza sozinho a
    partir daí.
 
@@ -118,7 +118,15 @@ Gerar o instalador do Windows (NSIS `.exe`):
 npm run build
 ```
 
-Saída: `dist/gameshmm-downloader-setup-<versão>.exe`
+Saída: `dist/gameshmm-downloader-setup-<versão>.exe` (usado pelo auto-update).
+
+Instalador próprio (download principal, embute o setup acima):
+
+```bash
+npm run installer
+```
+
+Saída: `dist/installer/gameshmm-downloader-instalador.exe`. O `npm run release` já faz tudo e envia os dois para a release.
 
 Build sem instalador (mais rápido, útil para testar):
 

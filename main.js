@@ -27,6 +27,16 @@ const {
   validateBridgeHeaders,
   computeNextScheduleTimestamp,
 } = require('./lib/media-utils');
+const ytArgs = require('./lib/ytdlp-args');
+const { BandwidthLimiter } = require('./lib/limiter');
+const gameModeLib = require('./lib/gamemode');
+const workshop = require('./lib/workshop');
+const analysisLib = require('./lib/analysis');
+const { createStore, createOutputTracker } = require('./lib/library-store');
+const whisperLib = require('./lib/whisper');
+const { shouldAutoInstallFfmpeg, removeFfmpegFiles } = require('./lib/tool-updates');
+const { runTracked } = require('./lib/tracked-process');
+const { guardAudioSource, withGuardArgs } = require('./lib/audio-source');
 
 // Resolve binaries out of asar when running from installed app
 const rawYtDlp     = require('youtube-dl-exec/src/constants').YOUTUBE_DL_PATH;
@@ -438,7 +448,7 @@ function isLikelyDefenderBlock(msg = '') {
 // Erro que o yt-dlp manda pra vídeo exclusivo de membros do canal (ex: "This
 // video is available to this channel's members on level: ... Join this
 // channel..."). Não tem "Sign in"/"Private" na mensagem, então precisa de
-// checagem própria — ver NEEDS_LOGIN_RE mais abaixo.
+// checagem própria — ver isLoginError em lib/ytdlp-args.js.
 function isMembersOnlyError(msg = '') {
   return /members-only|channel'?s? members|join this channel/i.test(msg);
 }
@@ -467,7 +477,7 @@ function friendlyError(msg = '') {
   }
   if (msg.includes('Video unavailable'))
     return 'Vídeo indisponível ou removido.';
-  if (msg.includes('Sign in') || msg.includes('bot'))
+  if (ytArgs.isLoginError(msg))
     return 'O site exige login. Clique em "Conectar" para autenticar.';
   if (msg.includes('ERROR: Unsupported URL'))
     return 'URL não suportada. Verifique se o link está correto.';
@@ -477,6 +487,8 @@ function friendlyError(msg = '') {
     return 'Acesso negado (403) nesse formato. Costuma acontecer em qualidades muito altas (ex: 4K), que o YouTube bloqueia sem um token especial que o yt-dlp não consegue gerar sozinho. Tente uma qualidade menor (ex: 1080p) ou clique em "Conectar" para fazer login.';
   if (isLikelyDefenderBlock(msg))
     return 'Não foi possível executar uma etapa do download (yt-dlp/ffmpeg). Isso pode ser o Windows Defender (ou outro antivírus) bloqueando o programa, ou falta de permissão na pasta de destino. Confira o Histórico de proteção em Segurança do Windows e, se precisar, adicione uma exceção para a pasta do app.';
+  const cls = ytArgs.classifyError(msg);
+  if (cls) return cls.message;
   return msg;
 }
 
@@ -484,7 +496,7 @@ function friendlyError(msg = '') {
 // com login" — vale tentar de novo com os cookies da conta conectada antes
 // de desistir. Inclui o caso de vídeo exclusivo de membros (ver
 // isMembersOnlyError acima), que não tem "Sign in" nem "Private" na mensagem.
-const NEEDS_LOGIN_RE = /Sign in|bot|age|Private|members-only|channel'?s? members|join this channel/i;
+// A regra fica em ytArgs.isLoginError (./lib/ytdlp-args.js).
 
 function getCookieBrowser() {
   const s = loadSettings();
@@ -533,9 +545,62 @@ function applyCookieOpts(opts) {
 
 // Limite de velocidade opcional (Configurações). Guardado já no formato que o
 // yt-dlp entende ("2M", "500K"); vazio = sem limite.
-function pushRateLimitArgs(args) {
-  const raw = String(loadSettings().limitRate || '').trim();
-  if (raw) args.push('--limit-rate', raw);
+// ── Limite de banda global + Modo Jogo ───────────────────────────────────────
+// O proxy local divide UMA taxa entre todos os downloads em paralelo. Ele só é
+// usado quando o limite global está ligado ou o Modo Jogo está configurado (para
+// alcançar também os downloads que já rodavam quando o jogo abre); fora disso, vale o --limit-rate por download de sempre.
+const limiter = new BandwidthLimiter();
+let gameModeActive = false;
+let gameModeGame = null;
+
+function currentLimitPlan() {
+  return gameModeLib.downloadLimitPlan(loadSettings(), { gameActive: gameModeActive, proxyReady: limiter.ready });
+}
+function applyLimiterRate() { limiter.setRate(currentLimitPlan().bytesPerSec); }
+
+function lowerDownloadPriority(proc) {
+  try {
+    if (gameModeActive && proc && proc.pid) os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {}
+}
+
+function setGameMode(active, game) {
+  if (active === gameModeActive && game === gameModeGame) return;
+  gameModeActive = active; gameModeGame = active ? game : null;
+  applyLimiterRate();
+  if (active) for (const proc of activeProcs.values()) lowerDownloadPriority(proc);
+  try { mainWindow?.webContents.send('game-mode', { active, game: gameModeGame }); } catch {}
+}
+
+let gameModePollTimer = null;
+const gameHysteresis = gameModeLib.makeHysteresis(10000);
+function pollGameMode() {
+  const s = loadSettings();
+  const exes = gameModeLib.parseExeList(s.gameExes);
+  if (s.gameMode !== 'auto' || !exes.length) { setGameMode(false, null); return; }
+  require('child_process').execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    if (err) return;
+    const running = gameModeLib.findRunningGame(stdout, exes);
+    const active = gameHysteresis(!!running);
+    setGameMode(active, running || gameModeGame);
+  });
+}
+function startGameModePolling() {
+  if (gameModePollTimer) clearInterval(gameModePollTimer);
+  gameModePollTimer = setInterval(pollGameMode, 10000);
+  pollGameMode();
+}
+
+function pushRateLimitArgs(args, opts) {
+  const plan = currentLimitPlan();
+  if (plan.useProxy) {
+    applyLimiterRate();
+    // HLS/DASH precisam passar pelo proxy: o downloader nativo respeita --proxy.
+    args.push('--proxy', limiter.proxyUrl(), '--downloader', 'dash,m3u8:native');
+  }
+  if (plan.limitRate) args.push('--limit-rate', plan.limitRate);
+  // Todo download passa por aqui: aproveita para aplicar tentativas/pausas anti-429.
+  args.push(...ytArgs.resilienceArgs(opts));
   return args;
 }
 
@@ -589,6 +654,35 @@ function pushVideoExtraArgs(args, s) {
 // no fim, depois de baixar tudo).
 function pushFilenameSafetyArgs(args) {
   args.push('--windows-filenames', '--trim-filenames', '180');
+  // Opcional: remove sufixos de ruído do título ("(Official Video)", "[4K]"...).
+  if (loadSettings().cleanTitles) {
+    args.push('--replace-in-metadata', 'title',
+      String.raw`(?i)\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|lyric\s*video|audio|visualizer|hd|hq|4k|8k|1080p|720p|remastered)[\)\]]`,
+      '');
+  }
+}
+
+function detectSourceKey(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+// Várias conclusões em sequência (fila, playlist) viram UMA notificação só.
+let doneNotifBatch = [];
+let doneNotifTimer = null;
+function notifyDone(body) {
+  if (!Notification.isSupported()) return;
+  doneNotifBatch.push(body);
+  clearTimeout(doneNotifTimer);
+  doneNotifTimer = setTimeout(() => {
+    const batch = doneNotifBatch;
+    doneNotifBatch = [];
+    try {
+      new Notification({
+        title: 'gameshmm downloader',
+        body: batch.length === 1 ? batch[0] : `✅ ${batch.length} downloads concluídos`,
+      }).show();
+    } catch {}
+  }, 2500);
 }
 
 // Aplica a autenticação de cookies a um array de argumentos de CLI do yt-dlp
@@ -858,12 +952,15 @@ function buildError(msg = '', context = {}) {
       canCompatRetry: false,
     };
   }
+  const cls = ytArgs.classifyError(msg);
+  const needsLogin = !cls && ytArgs.isLoginError(msg);
   return {
     error: friendlyError(msg),
     lockedBrowser: null,
     lockedBrowserLabel: null,
     technicalDetails,
     canCompatRetry,
+    errorAction: cls ? cls.action : (needsLogin ? 'login' : null),
   };
 }
 
@@ -923,7 +1020,10 @@ function nodeJsRuntimeArgs() {
 }
 
 function spawnDownload(args, downloadId) {
-  const proc = spawn(ytDlpBin, [...nodeJsRuntimeArgs(), ...args], { windowsHide: true });
+  const proc = spawn(ytDlpBin, [...ytArgs.encodingArgs(), ...nodeJsRuntimeArgs(), ...args], { windowsHide: true });
+  proc.stdout.setEncoding('utf8');
+  proc.stderr.setEncoding('utf8');
+  lowerDownloadPriority(proc);
   if (downloadId) activeProcs.set(downloadId, proc);
   return proc;
 }
@@ -1171,7 +1271,11 @@ function scheduleAutoInstall() {
   const tryInstall = () => {
     if (activeProcs.size > 0) { setTimeout(tryInstall, 20000); return; }
     sendUpdateStatus({ status: 'installing' });
-    setTimeout(() => autoUpdater.quitAndInstall(true, true), 1500);
+    setTimeout(() => {
+      // Algo pode ter começado nesse meio-tempo: volta a esperar.
+      if (activeProcs.size > 0) { tryInstall(); return; }
+      autoUpdater.quitAndInstall(true, true);
+    }, 1500);
   };
   tryInstall();
 }
@@ -1199,6 +1303,8 @@ app.whenReady().then(() => {
   applyGlobalShortcutSetting();
   scheduleYtDlpUpdateCheck();
   startQueueScheduler();
+  limiter.start().then(applyLimiterRate).catch(e => console.warn('[limitador] não iniciou, usando --limit-rate:', e.message));
+  startGameModePolling();
 
   // Only real, packaged installs have update metadata to check against —
   // running via `npm start` would just log a harmless "dev-mode" error.
@@ -1299,6 +1405,7 @@ ipcMain.handle('open-windows-security', async () => {
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 ipcMain.handle('get-settings', () => loadSettings());
+ipcMain.handle('get-game-mode', () => ({ active: gameModeActive, game: gameModeGame }));
 ipcMain.handle('save-settings', (_, s) => {
   // Mescla com o que já está em disco em vez de substituir: campos que o
   // próprio main escreve sozinho (lastSeenVersion, extensionLastSeen,
@@ -1306,6 +1413,8 @@ ipcMain.handle('save-settings', (_, s) => {
   saveSettings({ ...loadSettings(), ...(s || {}) });
   applyTraySetting();
   applyGlobalShortcutSetting();
+  applyLimiterRate();
+  pollGameMode();
   return true;
 });
 ipcMain.handle('choose-folder', async () => {
@@ -1483,6 +1592,193 @@ async function installLatestYtDlp(onLog) {
   onLog(`\nPronto — yt-dlp ${version} instalado.\n`);
   return version;
 }
+
+// ── Componente: FFmpeg completo (9.1, com filtro Whisper) ───────────────────
+// Instalado sob demanda em %APPDATA%\<app>\bin (a pasta que o resolveFfmpegBin já
+// prefere), com SHA-256 fixado: o arquivo só é usado se o hash bater.
+const FF_COMPONENT = {
+  version: '9.1',
+  url: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip',
+  sha256: 'd010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898',
+  sizeMB: 100,
+};
+const crypto = require('crypto');
+
+// Baixa url -> dest com progresso e devolve o SHA-256 do que foi gravado.
+async function downloadToFileWithHash(url, dest, onProgress) {
+  const res = await httpsGetFollow(url);
+  const total = Number(res.headers['content-length'] || 0);
+  const hash = crypto.createHash('sha256');
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(dest);
+    let got = 0; let lastPct = -1;
+    const fail = (err) => { out.destroy(); res.destroy(); reject(err); };
+    res.on('data', chunk => {
+      hash.update(chunk); got += chunk.length;
+      const pct = total ? Math.floor((got / total) * 100) : 0;
+      if (pct !== lastPct) { lastPct = pct; try { onProgress?.({ got, total, percent: pct }); } catch {} }
+    });
+    res.on('error', fail); out.on('error', fail); out.on('finish', resolve);
+    res.pipe(out);
+  });
+  return hash.digest('hex');
+}
+
+function ffmpegHasWhisper() {
+  return new Promise(resolve => {
+    const p = spawn(ffmpegBin, ['-hide_banner', '-filters'], { windowsHide: true });
+    let out = '';
+    p.stdout.on('data', d => { out += d; });
+    p.on('error', () => resolve(false));
+    p.on('close', () => resolve(whisperLib.hasWhisperFilter(out)));
+    setTimeout(() => { try { p.kill(); } catch {} }, 8000);
+  });
+}
+
+const managedFfmpegExe = () => path.join(app.getPath('userData'), 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+
+ipcMain.handle('ffmpeg-component-status', async () => {
+  resolveFfmpegBin();
+  return {
+    source: ffmpegSource, version: await getInstalledFfmpegVersion(), whisper: await ffmpegHasWhisper(),
+    target: FF_COMPONENT.version, sizeMB: FF_COMPONENT.sizeMB, managedInstalled: fs.existsSync(managedFfmpegExe()),
+  };
+});
+
+// Lembra que o usuário preferiu o FFmpeg embutido, para a atualização automática
+// não baixar o completo de novo.
+function setFfmpegRemovedByUser(removed) {
+  const s = loadSettings();
+  if (!!s.ffmpegRemovedByUser === removed) return;
+  s.ffmpegRemovedByUser = removed;
+  saveSettings(s);
+}
+
+async function installFfmpegComponent(send) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'gdl-ffmpeg-'));
+  try {
+    const zip = path.join(work, 'ffmpeg.zip');
+    send({ stage: 'download', percent: 0 });
+    const sum = await downloadToFileWithHash(FF_COMPONENT.url, zip, (p) => send({ stage: 'download', percent: p.percent }));
+    if (sum !== FF_COMPONENT.sha256) throw new Error('O arquivo baixado não bate com o checksum esperado — instalação cancelada por segurança.');
+    send({ stage: 'extract', percent: 100 });
+    const outDir = path.join(work, 'x');
+    await new Promise((resolve, reject) => {
+      require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:GDL_ZIP -DestinationPath $env:GDL_OUT -Force'],
+        { windowsHide: true, timeout: 300000, env: { ...process.env, GDL_ZIP: zip, GDL_OUT: outDir } }, (err) => (err ? reject(err) : resolve()));
+    });
+    const top = fs.readdirSync(outDir).map(n => path.join(outDir, n)).find(p => fs.existsSync(path.join(p, 'bin', 'ffmpeg.exe')));
+    if (!top) throw new Error('Pacote do FFmpeg com formato inesperado.');
+    const binSrc = path.join(top, 'bin');
+    const dest = path.join(app.getPath('userData'), 'bin');
+    fs.mkdirSync(dest, { recursive: true });
+    for (const f of fs.readdirSync(binSrc)) fs.copyFileSync(path.join(binSrc, f), path.join(dest, f));
+    resolveFfmpegBin();
+    setFfmpegRemovedByUser(false);
+    send({ stage: 'done', percent: 100 });
+    return { success: true, version: await getInstalledFfmpegVersion(), whisper: await ffmpegHasWhisper() };
+  } catch (e) {
+    send({ stage: 'error', error: e.message });
+    return { success: false, error: e.message };
+  } finally { try { fs.rmSync(work, { recursive: true, force: true }); } catch {} }
+}
+
+ipcMain.handle('ffmpeg-component-install', (event) => installFfmpegComponent((d) => { try { event.sender.send('component-progress', d); } catch {} }));
+
+ipcMain.handle('ffmpeg-component-remove', () => {
+  try {
+    removeFfmpegFiles(path.join(app.getPath('userData'), 'bin'));
+    setFfmpegRemovedByUser(true);
+    resolveFfmpegBin();
+    return { success: true };
+  } catch (e) {
+    const busy = ['EPERM', 'EBUSY', 'EACCES'].includes(e.code);
+    return { success: false, error: busy ? 'O FFmpeg está em uso agora. Espere a tarefa atual terminar e tente de novo.' : e.message };
+  }
+});
+
+// ── Whisper (legendas locais) ────────────────────────────────────────────────
+const whisperModelsDir = () => path.join(app.getPath('userData'), 'models');
+
+ipcMain.handle('whisper-status', async () => {
+  resolveFfmpegBin();
+  const models = {};
+  for (const k of Object.keys(whisperLib.MODELS)) models[k] = fs.existsSync(path.join(whisperModelsDir(), whisperLib.MODELS[k].file));
+  return { available: await ffmpegHasWhisper(), models, labels: Object.fromEntries(Object.entries(whisperLib.MODELS).map(([k, v]) => [k, v.label])) };
+});
+
+// Baixa o modelo do Hugging Face e confere o SHA-256 publicado pelo próprio repositório.
+ipcMain.handle('whisper-download-model', async (event, { model } = {}) => {
+  const send = (d) => { try { event.sender.send('component-progress', { ...d, what: 'whisper' }); } catch {} };
+  activeProcs.set('whisper-model', { pid: null });
+  try {
+    const info = whisperLib.MODELS[model];
+    if (!info) return { success: false, error: 'Modelo desconhecido.' };
+    fs.mkdirSync(whisperModelsDir(), { recursive: true });
+    const meta = await new Promise((resolve, reject) => {
+      https.get(`https://huggingface.co/api/models/${whisperLib.HF_REPO}/tree/main`, { headers: { 'User-Agent': 'gameshmm-downloader' } }, res => {
+        let d = ''; res.on('data', c => { d += c; });
+        res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
+      }).on('error', reject);
+    });
+    const expected = (meta.find(f => f.path === info.file) || {}).lfs?.oid;
+    if (!expected) return { success: false, error: 'Não consegui obter o checksum do modelo — baixe de novo mais tarde.' };
+    const dest = path.join(whisperModelsDir(), info.file);
+    const part = dest + '.part';
+    const sum = await downloadToFileWithHash(whisperLib.modelUrl(model), part, (p) => send({ stage: 'download', percent: p.percent }));
+    if (sum !== expected) { try { fs.rmSync(part, { force: true }); } catch {} return { success: false, error: 'O modelo baixado não bate com o checksum — descartado.' }; }
+    fs.renameSync(part, dest);
+    send({ stage: 'done', percent: 100 });
+    return { success: true };
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { activeProcs.delete('whisper-model'); }
+});
+
+const WHISPER_JOB = 'whisper-transcribe';
+let whisperCanceled = false;
+ipcMain.handle('whisper-cancel', () => {
+  if (!activeProcs.has(WHISPER_JOB)) return false;
+  whisperCanceled = true;
+  killProc(activeProcs.get(WHISPER_JOB));
+  return true;
+});
+
+ipcMain.handle('whisper-transcribe', async (event, { inputPath, language, model } = {}) => {
+  if (activeProcs.has(WHISPER_JOB)) return { success: false, error: 'Já existe uma transcrição em andamento.' };
+  whisperCanceled = false;
+  activeProcs.set(WHISPER_JOB, { pid: null });
+  const send = (d) => { try { event.sender.send('whisper-progress', d); } catch {} };
+  try {
+    if (!inputPath || !fs.existsSync(inputPath)) return { success: false, error: 'Arquivo não encontrado.' };
+    if (!(await ffmpegHasWhisper())) return { success: false, error: 'O FFmpeg atual não tem o filtro Whisper. Instale o "FFmpeg completo" em Configurações → Componentes.' };
+    const info = whisperLib.MODELS[model];
+    const modelPath = info && path.join(whisperModelsDir(), info.file);
+    if (!modelPath || !fs.existsSync(modelPath)) return { success: false, error: 'Baixe o modelo antes de transcrever.' };
+    const base = path.basename(inputPath, path.extname(inputPath));
+    let out = path.join(path.dirname(inputPath), `${base}.${language || 'auto'}.srt`);
+    let n = 1;
+    while (fs.existsSync(out)) out = path.join(path.dirname(inputPath), `${base}.${language || 'auto'}-${n++}.srt`);
+    const built = whisperLib.buildWhisperFilter({ modelPath, language: language || 'auto', destination: out, format: 'srt' });
+    if (built.error) return { success: false, error: built.error };
+    const duration = await probeDuration(inputPath);
+    const canceled = { success: false, canceled: true, error: 'Transcrição cancelada.' };
+    if (whisperCanceled) return canceled;
+    send({ percent: 0 });
+    const res = await runTracked({
+      bin: ffmpegBin, id: WHISPER_JOB, procs: activeProcs,
+      args: ['-y', '-hide_banner', '-i', inputPath, '-vn', '-af', built.filter, '-f', 'null', '-'],
+      onStderr: (line) => {
+        const tm = line.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+        if (tm && duration) send({ percent: Math.min(99, Math.round((((+tm[1]) * 3600 + (+tm[2]) * 60 + parseFloat(tm[3])) / duration) * 100)) });
+      },
+    });
+    if (whisperCanceled) { try { fs.rmSync(out, { force: true }); } catch {} return canceled; }
+    if (res.code === 0 && fs.existsSync(out)) { send({ percent: 100 }); return { success: true, outPath: out }; }
+    try { fs.rmSync(out, { force: true }); } catch {}
+    return { success: false, error: 'A transcrição falhou.', technicalDetails: sanitizeDiagnosticStderr(res.tail) };
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { activeProcs.delete(WHISPER_JOB); }
+});
 
 ipcMain.handle('update-ytdlp', async (event) => {
   const log = txt => { try { event.sender.send('update-log', txt); } catch {} };
@@ -1748,12 +2044,44 @@ ipcMain.handle('set-queue-schedule', async (_, payload) => {
 // janela) e depois a cada 24h enquanto o app ficar aberto (ex: rodando na
 // bandeja). Se der erro (sem internet, GitHub fora do ar, etc.) fica quieto —
 // não é crítico o bastante pra incomodar o usuário com isso toda hora.
+const rendererAlive = () => mainWindow && !mainWindow.isDestroyed();
+
+// Atualização forçada das ferramentas (ligada por padrão, desligável em
+// Configurações): yt-dlp vai para a última versão e o FFmpeg completo gerenciado
+// (se instalado) vai para a versão fixada neste app. Só mexe nos binários quando
+// não há download/conversão rodando, para não trocar o arquivo debaixo deles.
+async function autoUpdateTools() {
+  const s = loadSettings();
+  if (s.autoUpdateTools === false) return;
+  const updated = [];
+  try {
+    const status = await checkYtDlpUpdate();
+    if (status.success && status.outdated) {
+      if (activeProcs.size > 0) return setTimeout(autoUpdateTools, 60000);
+      const v = await installLatestYtDlp(() => {});
+      updated.push(`yt-dlp ${v}`);
+    }
+  } catch (e) { console.warn('[auto-update] yt-dlp:', e.message); }
+  try {
+    // O FFmpeg embutido (6.1.1) é só o ponto de partida/reserva: a versão
+    // completa e atual é baixada e passa a ser a usada, como acontece com o yt-dlp.
+    const cur = String(await getInstalledFfmpegVersion() || '');
+    if (shouldAutoInstallFfmpeg({ removedByUser: loadSettings().ffmpegRemovedByUser, installed: fs.existsSync(managedFfmpegExe()), version: cur, target: FF_COMPONENT.version })) {
+      if (activeProcs.size > 0) return setTimeout(autoUpdateTools, 60000);
+      const r = await installFfmpegComponent(() => {});
+      if (r.success) updated.push(`FFmpeg ${FF_COMPONENT.version}`);
+    }
+  } catch (e) { console.warn('[auto-update] ffmpeg:', e.message); }
+  if (updated.length && rendererAlive()) mainWindow.webContents.send('tools-updated', { updated });
+  const after = await checkYtDlpUpdate();
+  if (after.success && rendererAlive()) mainWindow.webContents.send('ytdlp-update-status', after);
+}
+
 function scheduleYtDlpUpdateCheck() {
   const run = async () => {
     const status = await checkYtDlpUpdate();
-    if (status.success && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('ytdlp-update-status', status);
-    }
+    if (status.success && rendererAlive()) mainWindow.webContents.send('ytdlp-update-status', status);
+    autoUpdateTools().catch(e => console.warn('[auto-update]', e.message));
   };
   setTimeout(run, 8000);
   setInterval(run, 24 * 60 * 60 * 1000);
@@ -1774,7 +2102,7 @@ ipcMain.handle('get-formats', async (_, { url }) => {
       info = await youtubedl(url, opts);
     } catch (err) {
       const msg = err.message || '';
-      if (!NEEDS_LOGIN_RE.test(msg) || !applyCookieOpts(opts)) throw err;
+      if (!ytArgs.isLoginError(msg) || !applyCookieOpts(opts)) throw err;
       info = await youtubedl(url, opts);
     }
     function vcodecFamily(vcodec) {
@@ -1829,7 +2157,7 @@ ipcMain.handle('get-video-info', async (_, data) => {
       return { success: true, title: info.title, thumbnail: info.thumbnail, duration: info.duration, uploader: info.uploader || info.channel || '', viewCount: info.view_count ?? null, usedCookies: false };
     } catch (err) {
       const msg = err.message || '';
-      if (NEEDS_LOGIN_RE.test(msg)) {
+      if (ytArgs.isLoginError(msg)) {
         if (!applyCookieOpts(opts)) return { success: false, error: 'Conteúdo requer login. Clique em "Conectar".' };
         const info = await youtubedl(url, opts);
         return { success: true, title: info.title, thumbnail: info.thumbnail, duration: info.duration, uploader: info.uploader || info.channel || '', viewCount: info.view_count ?? null, usedCookies: true };
@@ -1859,7 +2187,7 @@ ipcMain.handle('get-playlist-info', async (_, data) => {
       return { success: true, title: info.title, count: entries.length, usedCookies: false, items: toItems(entries) };
     } catch (err) {
       const msg = err.message || '';
-      if (NEEDS_LOGIN_RE.test(msg)) {
+      if (ytArgs.isLoginError(msg)) {
         if (!applyCookieOpts(opts)) return { success: false, error: 'Playlist requer login. Clique em "Conectar".' };
         const info = await youtubedl(url, opts);
         const entries = Array.isArray(info.entries) ? info.entries : [];
@@ -1893,7 +2221,7 @@ ipcMain.handle('expand-queue-items', async (_, { url } = {}) => {
       info = await youtubedl(url, opts);
     } catch (err) {
       const msg = err.message || '';
-      if (!NEEDS_LOGIN_RE.test(msg) || !applyCookieOpts(opts)) throw err;
+      if (!ytArgs.isLoginError(msg) || !applyCookieOpts(opts)) throw err;
       info = await youtubedl(url, opts);
     }
     const entries = (info.entries || []).filter(e => e && (e.id || e.url || e.webpage_url));
@@ -1912,8 +2240,10 @@ ipcMain.handle('expand-queue-items', async (_, { url } = {}) => {
 });
 
 // ── Download Video ────────────────────────────────────────────────────────────
-ipcMain.handle('download-video', async (event, { url, format, quality, useCookies, savePath: provided, downloadId, formatId, formatHasAudio, title, accelerate, container, audioBitrate, videoCodec, audioLang, estimatedBytes, silentGlobalProgress }) => {
+ipcMain.handle('download-video', async (event, { url, format, quality, useCookies, savePath: provided, downloadId, formatId, formatHasAudio, title, accelerate, container, audioBitrate, videoCodec, audioLang, estimatedBytes, silentGlobalProgress, sectionStart, sectionEnd }) => {
   if (!isSafeMediaUrl(url)) return BAD_URL;
+  const sectionArgs = ytArgs.sectionArgs({ start: sectionStart, end: sectionEnd });
+  if (sectionArgs === null) return { success: false, error: 'Trecho inválido: use tempos como 1:30 e 2:45, com o fim depois do início.' };
   try {
     let savePath = provided;
     if (!savePath) {
@@ -1952,12 +2282,14 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
     const cleanAudioLang = sanitizeLangCode(audioLang || '');
     const audioPref = buildAudioSelector({ outContainer, audioLang: cleanAudioLang });
 
-    const buildArgs = (fmtOverride, forceCookies) => {
+    const buildArgs = (fmtOverride, forceCookies, impersonate) => {
       // "--" fecha a lista de opções: tudo depois dele é tratado como endereço,
       // nunca como flag. Junto com a validação em extractProtocolAction, fecha
       // a porta pra uma URL maliciosa virar opção do yt-dlp.
       const args = ['--no-warnings', '--no-playlist', '--paths', savePath, '--ffmpeg-location', ffmpegPath, '--newline'];
       if (useCookies || forceCookies) pushCookieArgs(args);
+      if (impersonate) args.push(...ytArgs.impersonateArgs());
+      args.push(...ytArgs.liveArgs(dlSettings.liveMode), ...sectionArgs);
       if (fmtOverride) {
         args.push('--format', fmtOverride, '--output', outTemplate, '--merge-output-format', outContainer);
         if (effectiveCodec !== 'auto') {
@@ -1976,6 +2308,7 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
         // (via ffmpeg's ID3 APIC frame) and --embed-metadata sets title/artist
         // tags, so the file shows up properly in music players.
         args.push('-x', '--audio-format', 'mp3', '--audio-quality', [128, 192, 256, 320].includes(Number(audioBitrate)) ? `${Number(audioBitrate)}K` : '0', '--embed-thumbnail', '--embed-metadata', '--output', outTemplate);
+        args.push(...ytArgs.squareCoverArgs(dlSettings));
         pushSponsorBlockArgs(args, dlSettings);
       } else {
         const fmt = buildVideoFormatExpression({ quality, outContainer, effectiveCodec, audioLang: cleanAudioLang });
@@ -1986,6 +2319,7 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
         pushVideoExtraArgs(args, dlSettings);
       }
       if (accelerate !== false) args.push('--concurrent-fragments', '4');
+      args.push(...ytArgs.chapterArgs(dlSettings));
       pushRateLimitArgs(args);
       pushFilenameSafetyArgs(args);
       args.push('--', url);
@@ -2001,17 +2335,21 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
     // chama decide se tenta de novo (ver fallback de 403 logo abaixo).
     const runAttempt = (args) => new Promise(resolve => {
       let settled = false;
+      const guard = args.includes('-x') ? guardAudioSource() : null;
+      const outTracker = createOutputTracker();
       const settle = (payload) => {
         if (settled) return;
         settled = true;
+        guard?.finish(payload.code === 0 ? outTracker : null);
         if (downloadId) activeProcs.delete(downloadId);
         resolve(payload);
       };
-      const proc = spawnDownload(args, downloadId);
+      const proc = spawnDownload(withGuardArgs(args, guard), downloadId);
       let stderr = '';
 
       proc.stdout.on('data', d => {
         const line = d.toString();
+        outTracker.feed(line);
         const pct   = line.match(/\[download\]\s+(\d+\.?\d*)%/);
         const speed = line.match(/at\s+([\d.]+[KMG]iB\/s)/);
         const eta   = line.match(/ETA\s+([\d:]+)/);
@@ -2036,25 +2374,32 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
       });
       proc.stderr.on('data', d => { stderr = (stderr + d.toString()).slice(-12000); });
       proc.on('error', err => settle({ code: null, stderr, procError: err.message }));
-      proc.on('close', code => settle({ code, stderr, procError: null }));
+      proc.on('close', code => settle({ code, stderr, procError: null, outPath: outTracker.result() }));
     });
 
     const isCanceled = () => !!(downloadId && canceledDownloadIds.has(downloadId));
     let result = await runAttempt(buildArgs());
 
     const got403 = () => result.code !== 0 && !result.procError && /HTTP Error 403/.test(result.stderr || '');
-    const gotNeedsLogin = () => result.code !== 0 && !result.procError && NEEDS_LOGIN_RE.test(result.stderr || '');
+    const gotNeedsLogin = () => result.code !== 0 && !result.procError && ytArgs.isLoginError(result.stderr || '');
     let usedFallback = false;
     let usedCookieRetry = false;
-    if (!isCanceled() && (got403() || gotNeedsLogin()) && !formatId && format !== 'audio') {
+    const retryPlan = ytArgs.blockedRetryPlan({ format, formatId });
+    if (!isCanceled() && (got403() || gotNeedsLogin()) && retryPlan.login) {
       if (!useCookies && getCookieAuth()) {
         usedCookieRetry = true;
         if (!silentGlobalProgress) event.sender.send('download-progress', 'Conteúdo bloqueado — tentando com sua conta conectada...');
         if (downloadId) event.sender.send(`download-progress-${downloadId}`, { type: 'progress', percent: 0, speed: '', eta: '', label: 'Tentando de novo com login...' });
         result = await runAttempt(buildArgs(null, true));
       }
+      if (!isCanceled() && got403()) {
+        // Tenta se passar por navegador (anti-bot/Cloudflare). Se o yt-dlp não
+        // suportar impersonate, mantém o resultado anterior e segue pro fallback.
+        const imp = await runAttempt(buildArgs(null, !!(useCookies || usedCookieRetry), true));
+        if (imp.code === 0 || !/mpersonat/i.test(imp.stderr || '')) result = imp;
+      }
       const currentHeight = (quality === 'best' || !quality) ? Infinity : Number(quality);
-      if (!isCanceled() && got403() && !(currentHeight <= 1080)) {
+      if (!isCanceled() && got403() && retryPlan.lowerQuality && !(currentHeight <= 1080)) {
         usedFallback = true;
         if (!silentGlobalProgress) event.sender.send('download-progress', 'Qualidade máxima bloqueada (403) — tentando em 1080p...');
         if (downloadId) event.sender.send(`download-progress-${downloadId}`, { type: 'progress', percent: 0, speed: '', eta: '', label: 'Tentando em qualidade menor (1080p)...' });
@@ -2074,7 +2419,8 @@ ipcMain.handle('download-video', async (event, { url, format, quality, useCookie
       } catch (e) { console.warn('[histórico] não registrei o download:', e.message); }
     }
     if (ok) {
-      if (Notification.isSupported()) new Notification({ title: 'gameshmm downloader', body: `✅ ${videoTitle}` }).show();
+      libraryAdd(result.outPath, { title: videoTitle, url, source: detectSourceKey(url) });
+      notifyDone(`✅ ${videoTitle}`);
       if (downloadId) event.sender.send(`download-progress-${downloadId}`, { type: 'done', folder: savePath });
       return { success: true, folder: savePath, usedFallbackQuality: usedFallback, usedCookieRetry };
     } else if (result.procError) {
@@ -2147,7 +2493,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
         info = await youtubedl(url, fetchOpts);
       } catch (err) {
         const msg = err.message || '';
-        if (!useCookies && NEEDS_LOGIN_RE.test(msg) && applyCookieOpts(fetchOpts)) {
+        if (!useCookies && ytArgs.isLoginError(msg) && applyCookieOpts(fetchOpts)) {
           cookieAuth = getCookieAuth();
           info = await youtubedl(url, fetchOpts);
         } else {
@@ -2188,7 +2534,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
     const getItemArgs = (item, fmtOverride) => {
       const prefix = String(item.index).padStart(2, '0') + ' - ' + plTemplate;
       if (format === 'audio' && !fmtOverride) {
-        const a = ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--embed-metadata', '--output', prefix];
+        const a = ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--embed-metadata', '--output', prefix, ...ytArgs.squareCoverArgs(plSettings)];
         pushSponsorBlockArgs(a, plSettings);
         return a;
       }
@@ -2242,7 +2588,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
         ...getItemArgs(item, fmtOverride)
       ];
       if (accelerate !== false) args.push('--concurrent-fragments', '4');
-      pushRateLimitArgs(args);
+      pushRateLimitArgs(args, { playlistSize: total });
       pushFilenameSafetyArgs(args);
       const auth = (cookieAuth || forceCookies) ? (cookieAuth || getCookieAuth()) : null;
       if (auth) args.push(...(auth.mode === 'file' ? ['--cookies', auth.path] : ['--cookies-from-browser', auth.browser]));
@@ -2250,11 +2596,20 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
 
       let settled = false;
       let stderr = '';
-      const settle = (payload) => { if (settled) return; settled = true; activeProcs.delete(itemId); resolveAttempt(payload); };
+      const guard = args.includes('-x') ? guardAudioSource() : null;
+      const itemTracker = createOutputTracker();
+      const settle = (payload) => {
+        if (settled) return;
+        settled = true;
+        guard?.finish(payload.code === 0 ? itemTracker : null);
+        activeProcs.delete(itemId);
+        resolveAttempt(payload);
+      };
 
-      const proc = spawnDownload(args, itemId);
+      const proc = spawnDownload(withGuardArgs(args, guard), itemId);
       proc.stdout.on('data', d => {
         const line = d.toString();
+        itemTracker.feed(line);
         const pct   = line.match(/\[download\]\s+(\d+\.?\d*)%/);
         const speed = line.match(/at\s+([\d.]+[KMG]iB\/s)/);
         const eta   = line.match(/ETA\s+([\d:]+)/);
@@ -2273,7 +2628,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
       });
       proc.stderr?.on('data', d => { stderr += d.toString(); });
       proc.on('error', err => settle({ code: null, stderr, procError: err.message }));
-      proc.on('close', code => settle({ code, stderr, procError: null }));
+      proc.on('close', code => settle({ code, stderr, procError: null, outPath: itemTracker.result() }));
     });
 
     const runWorker = async () => {
@@ -2292,15 +2647,16 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
         // de novo com a conta conectada, depois cai pra 1080p. Antes a playlist
         // simplesmente marcava o item como "ignorado" na primeira negativa.
         const is403 = () => result.code !== 0 && !result.procError && /HTTP Error 403/.test(result.stderr || '');
-        const needsLoginErr = () => result.code !== 0 && !result.procError && NEEDS_LOGIN_RE.test(result.stderr || '');
-        if ((is403() || needsLoginErr()) && format !== 'audio' && !isCanceled()) {
+        const needsLoginErr = () => result.code !== 0 && !result.procError && ytArgs.isLoginError(result.stderr || '');
+        const retryPlan = ytArgs.blockedRetryPlan({ format });
+        if ((is403() || needsLoginErr()) && retryPlan.login && !isCanceled()) {
           if (!cookieAuth && getCookieAuth()) {
             emitPlProgress({ completed, total, title: `${item.title} — tentando com seu login...`, percent: 0, index: item.index, phase: 'downloading' });
             result = await runPlaylistAttempt(item, itemId, null, true);
           }
           if (isCanceled()) break;
           const height = (quality === 'best' || !quality) ? Infinity : Number(quality);
-          if (is403() && !(height <= 1080)) {
+          if (is403() && retryPlan.lowerQuality && !(height <= 1080)) {
             emitPlProgress({ completed, total, title: `${item.title} — tentando em 1080p...`, percent: 0, index: item.index, phase: 'downloading' });
             const fallbackFmt = outContainer === 'mp4'
               ? 'bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio[ext=m4a]/best[height<=1080]/best'
@@ -2311,7 +2667,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
         if (isCanceled()) break;
 
         const ok = result.code === 0;
-        if (ok) completed++; else errors++;
+        if (ok) { completed++; libraryAdd(result.outPath, { title: item.title, url: item.url, source: detectSourceKey(item.url) }); } else errors++;
         if (!ok && result.procError) lastProcError = result.procError;
         if (!ok && result.stderr) lastStderr = result.stderr;
         emitPlProgress({
@@ -2333,7 +2689,7 @@ ipcMain.handle('download-playlist', async (event, { url, format, quality, useCoo
     } catch (e) { console.warn('[histórico] não registrei a playlist:', e.message); }
 
     if (completed > 0) {
-      if (Notification.isSupported()) new Notification({ title: 'gameshmm downloader', body: `✅ Playlist — ${summary}` }).show();
+      notifyDone(`✅ Playlist — ${summary}`);
       return { success: true, downloaded: completed, skipped: errors, folder: savePath };
     }
     // Se nem um item conseguiu nem começar, o motivo real é o erro de spawn —
@@ -2622,6 +2978,168 @@ function parseMediaInfo(stderr, inputPath) {
   }
 }
 
+// 1º passe do loudnorm: mede o volume do trecho (sem gerar arquivo).
+function measureLoudness(inputPath, preFilters, target, startSec, durSec, convertId) {
+  return new Promise(resolve => {
+    const args = ['-hide_banner', '-nostats'];
+    if (startSec > 0) args.push('-ss', String(startSec));
+    args.push('-i', inputPath);
+    if (durSec) args.push('-t', String(durSec));
+    args.push('-vn', '-af', [...preFilters, workshop.loudnormMeasureFilter(target)].join(','), '-f', 'null', '-');
+    const proc = spawn(ffmpegBin, args, { windowsHide: true });
+    if (convertId) activeProcs.set(convertId, proc);
+    let err = '';
+    proc.stderr.on('data', d => { err = (err + d.toString()).slice(-8000); });
+    proc.on('error', () => resolve(null));
+    proc.on('close', code => {
+      if (convertId) activeProcs.delete(convertId);
+      resolve(code === 0 ? workshop.parseLoudnormJson(err) : null);
+    });
+  });
+}
+
+// Roda o ffmpeg e devolve só o stderr (para medições).
+function ffmpegStderr(args, timeoutMs = 120000) {
+  return new Promise(resolve => {
+    const proc = spawn(ffmpegBin, ['-hide_banner', '-nostats', ...args], { windowsHide: true });
+    let err = '';
+    const timer = setTimeout(() => { try { proc.kill(); } catch {} }, timeoutMs);
+    proc.stderr.on('data', d => { err = (err + d.toString()).slice(-12000); });
+    proc.on('error', () => { clearTimeout(timer); resolve({ code: -1, err }); });
+    proc.on('close', code => { clearTimeout(timer); resolve({ code, err }); });
+  });
+}
+
+// Análise do arquivo: dados técnicos, volume (LUFS), onda e detecção de fonte
+// com perdas. A onda é escrita em `waveOut` (PNG) quando informado.
+async function analyzeFile(filePath, { waveOut = null } = {}) {
+  const info = await probeMediaInfo(filePath);
+  if (!info) return { ok: false, error: 'Não consegui ler esse arquivo.' };
+  const hasAudio = !!info.audio;
+  const out = { ok: true, info, hasAudio };
+  if (!hasAudio) return out;
+  const loud = await measureLoudness(filePath, [], -14, 0, 180, null);
+  out.loudness = loud ? { integrated: parseFloat(loud.input_i), truePeak: parseFloat(loud.input_tp), range: parseFloat(loud.input_lra) } : null;
+  if (waveOut) {
+    await ffmpegStderr(['-y', '-t', '180', '-i', filePath, '-vn', '-filter_complex', 'aformat=channel_layouts=mono,showwavespic=s=1200x120:colors=#a855f7', '-frames:v', '1', waveOut]);
+  }
+  const band = async (filter) => {
+    const r = await ffmpegStderr(['-t', '45', '-i', filePath, '-vn', '-af', `${filter},astats=metadata=0`, '-f', 'null', '-']);
+    return analysisLib.parseAstatsRms(r.err);
+  };
+  const mid = await band('highpass=f=2000,lowpass=f=10000');
+  const high = await band('highpass=f=16800');
+  out.cutoff = analysisLib.cutoffVerdict(mid, high);
+  return out;
+}
+
+const dataUrlOf = (p) => (p && fs.existsSync(p) ? 'data:image/png;base64,' + fs.readFileSync(p).toString('base64') : null);
+
+async function renderSpectrogram(filePath, outPng) {
+  await ffmpegStderr(['-y', '-t', '180', '-i', filePath, '-vn', '-lavfi', 'showspectrumpic=s=1024x360:legend=0:color=fire', '-frames:v', '1', outPng]);
+  return dataUrlOf(outPng);
+}
+
+ipcMain.handle('analyze-media', async (_e, { filePath } = {}) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return { success: false, error: 'Arquivo não encontrado.' };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gdl-analysis-'));
+    try {
+      const waveOut = path.join(tmp, 'wave.png');
+      const r = await analyzeFile(filePath, { waveOut });
+      if (!r.ok) return { success: false, error: r.error };
+      const res = { success: true, info: r.info, hasAudio: r.hasAudio, loudness: r.loudness, cutoff: r.cutoff, waveform: dataUrlOf(waveOut) };
+      if (r.hasAudio) res.spectrogram = await renderSpectrogram(filePath, path.join(tmp, 'spec.png'));
+      return res;
+    } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
+  } catch (e) { return { success: false, error: e.message }; }
+});
+
+// ── Biblioteca ───────────────────────────────────────────────────────────────
+// Todo download concluído entra aqui e é analisado em segundo plano (um por vez).
+let libraryStoreInst = null;
+const libraryStore = () => (libraryStoreInst ||= createStore(path.join(app.getPath('userData'), 'library.json')));
+const libraryMediaDir = () => path.join(app.getPath('userData'), 'library-media');
+const analysisQueue = [];
+let analysisRunning = false;
+
+function notifyLibrary() { try { mainWindow?.webContents.send('library-updated'); } catch {} }
+
+async function drainAnalysisQueue() {
+  if (analysisRunning) return;
+  analysisRunning = true;
+  try {
+    while (analysisQueue.length) {
+      const id = analysisQueue.shift();
+      const entry = libraryStore().get(id);
+      if (!entry || !fs.existsSync(entry.path)) continue;
+      try {
+        fs.mkdirSync(libraryMediaDir(), { recursive: true });
+        const waveOut = path.join(libraryMediaDir(), `${id}-wave.png`);
+        const r = await analyzeFile(entry.path, { waveOut });
+        libraryStore().update(id, {
+          analysis: r.ok
+            ? { ok: true, analyzedAt: new Date().toISOString(), info: r.info, hasAudio: r.hasAudio, loudness: r.loudness || null, cutoff: r.cutoff || null, hasWave: r.hasAudio && fs.existsSync(waveOut) }
+            : { ok: false, error: r.error, analyzedAt: new Date().toISOString() },
+        });
+      } catch (e) {
+        libraryStore().update(id, { analysis: { ok: false, error: e.message, analyzedAt: new Date().toISOString() } });
+      }
+      notifyLibrary();
+    }
+  } finally { analysisRunning = false; }
+}
+
+function libraryAdd(filePath, meta = {}) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const entry = libraryStore().add({ filePath, title: meta.title, url: meta.url, source: meta.source });
+    analysisQueue.push(entry.id);
+    notifyLibrary();
+    drainAnalysisQueue();
+    return entry;
+  } catch (e) { console.warn('[biblioteca] não adicionei:', e.message); return null; }
+}
+
+ipcMain.handle('library-list', (_e, q) => libraryStore().query(q || {}));
+ipcMain.handle('library-analyze', (_e, id) => {
+  const entry = libraryStore().get(id);
+  if (!entry) return false;
+  analysisQueue.push(id); drainAnalysisQueue(); return true;
+});
+ipcMain.handle('library-reveal', (_e, id) => {
+  const entry = libraryStore().get(id);
+  if (!entry || !fs.existsSync(entry.path)) return false;
+  shell.showItemInFolder(entry.path); return true;
+});
+ipcMain.handle('library-open', (_e, id) => {
+  const entry = libraryStore().get(id);
+  if (!entry || !fs.existsSync(entry.path)) return 'Arquivo não encontrado.';
+  return shell.openPath(entry.path);
+});
+ipcMain.handle('library-remove', (_e, { id, deleteFile } = {}) => {
+  const gone = libraryStore().remove(id);
+  if (!gone) return false;
+  try { fs.rmSync(path.join(libraryMediaDir(), `${id}-wave.png`), { force: true }); } catch {}
+  if (deleteFile) { try { shell.trashItem(gone.path); } catch {} }
+  notifyLibrary(); return true;
+});
+ipcMain.handle('library-media', async (_e, { id, kind } = {}) => {
+  const entry = libraryStore().get(id);
+  if (!entry) return null;
+  if (kind === 'wave') return dataUrlOf(path.join(libraryMediaDir(), `${id}-wave.png`));
+  if (kind === 'spec' && fs.existsSync(entry.path)) {
+    fs.mkdirSync(libraryMediaDir(), { recursive: true });
+    return renderSpectrogram(entry.path, path.join(libraryMediaDir(), `${id}-spec.png`));
+  }
+  return null;
+});
+
+ipcMain.handle('choose-subtitle-file', async () => {
+  const r = await dialog.showOpenDialog(mainWindow, { title: 'Escolher legenda', properties: ['openFile'], filters: [{ name: 'Legendas', extensions: ['srt', 'ass', 'vtt'] }] });
+  return r.canceled ? null : (r.filePaths[0] || null);
+});
+
 // Runs one ffmpeg pass, streaming progress to the renderer. Resolves with the
 // exit code and a tail of stderr (used for both progress % and error messages).
 function runConvert(args, convertId, event, expectedDuration = null) {
@@ -2670,7 +3188,10 @@ ipcMain.handle('cancel-convert', (_, id) => {
 });
 
 ipcMain.handle('convert-media', async (event, opts) => {
-  const { inputPath, outputKind, container, videoCodec, audioCodec, audioFormat, quality, bitrate, trimStart, trimEnd, targetSizeMB, savePath: provided, convertId } = opts || {};
+  const { inputPath, outputKind, container, videoCodec, audioCodec, audioFormat, quality, bitrate, trimStart, trimEnd, targetSizeMB, savePath: provided, convertId, fx } = opts || {};
+  const fxOpts = fx || {};
+  const wantsGif = !!fxOpts.gif;
+  const frameAtRaw = String(fxOpts.frameAt || '').trim();
   try {
     if (!inputPath || !fs.existsSync(inputPath)) return { success: false, error: 'Arquivo de entrada não encontrado.' };
     if (outputKind === 'video' && AUDIO_ONLY_EXTENSIONS.has(path.extname(inputPath).toLowerCase())) {
@@ -2691,7 +3212,10 @@ ipcMain.handle('convert-media', async (event, opts) => {
     }
 
     const outContainer = outputKind === 'audio' ? null : (container || 'mp4').toLowerCase();
-    const compat = outContainer ? (CONTAINER_COMPAT[outContainer] || CONTAINER_COMPAT.mp4) : null;
+    const compat = outContainer && !wantsGif ? (CONTAINER_COMPAT[outContainer] || CONTAINER_COMPAT.mp4) : null;
+    if (wantsGif && outputKind !== 'video') return { success: false, error: 'GIF só funciona com saída de vídeo.' };
+    const needsReencode = (fxOpts.burnSubs || (Number(fxOpts.speed) && Number(fxOpts.speed) !== 1)) && outputKind === 'video' && !wantsGif && videoCodec === 'copy';
+    if (needsReencode) return { success: false, error: 'Legenda queimada e mudança de velocidade exigem recodificar o vídeo — escolha H.264 (ou outro codec) em vez de "Manter original".' };
     if (compat) {
       const vc = videoCodec || 'copy';
       const ac = audioCodec || 'copy';
@@ -2740,6 +3264,26 @@ ipcMain.handle('convert-media', async (event, opts) => {
       return { success: false, canceled: true, error: 'Conversão cancelada.' };
     }
 
+    if (frameAtRaw) {
+      const at = parseTimeToSeconds(frameAtRaw);
+      if (at === null) return { success: false, error: 'Tempo do quadro inválido (use HH:MM:SS, MM:SS ou segundos).' };
+      const frameBase = path.basename(inputPath, path.extname(inputPath));
+      let framePath = path.join(savePath, `${frameBase}-quadro.png`);
+      let fn = 1;
+      while (fs.existsSync(framePath)) framePath = path.join(savePath, `${frameBase}-quadro-${fn++}.png`);
+      event.sender.send('convert-progress', { type: 'start' });
+      const fr = await runConvert(['-y', '-ss', String(at), '-i', inputPath, '-frames:v', '1', framePath], convertId, event, 1);
+      if (convertId && canceledConvertIds.has(convertId)) { try { fs.unlinkSync(framePath); } catch (_) {} return { success: false, canceled: true, error: 'Conversão cancelada.' }; }
+      if (fr.code === 0 && fs.existsSync(framePath)) {
+        event.sender.send('convert-progress', { type: 'done', outPath: framePath, folder: savePath });
+        return { success: true, outPath: framePath, folder: savePath };
+      }
+      try { fs.unlinkSync(framePath); } catch (_) {}
+      const msg = 'Não consegui extrair o quadro nesse ponto do vídeo.';
+      event.sender.send('convert-progress', { type: 'error', error: msg, technicalDetails: sanitizeDiagnosticStderr(fr.stderrTail || '') });
+      return { success: false, error: msg };
+    }
+
     let outExt, cpuVcodec, gpuVcodec, acodec;
     if (outputKind === 'audio') {
       outExt = (AUDIO_CONVERT_MAP[audioFormat] || AUDIO_CONVERT_MAP.mp3).ext;
@@ -2752,7 +3296,7 @@ ipcMain.handle('convert-media', async (event, opts) => {
         const defAudio = compat ? compat.defaultAudio : 'aac';
         acodec = AUDIO_CODEC_MAP[defAudio] || 'aac';
       }
-      outExt = outContainer || 'mp4';
+      outExt = wantsGif ? 'gif' : (outContainer || 'mp4');
       // Silently prefer whichever GPU vendor is actually usable on this
       // machine (Nvidia NVENC, then AMD AMF, then Intel QSV) — no prompt, no
       // setting, just use it if a probe confirms it works.
@@ -2782,6 +3326,22 @@ ipcMain.handle('convert-media', async (event, opts) => {
       }
     }
 
+    // Efeitos da Oficina (volume, silêncio, velocidade, tom, legenda).
+    let loudMeasured = null;
+    const preEff = workshop.buildEffects({ ...fxOpts, loudnorm: 0 });
+    if (preEff.error) return { success: false, error: preEff.error };
+    if (Number(fxOpts.loudnorm)) {
+      event.sender.send('convert-progress', { type: 'start', message: 'Medindo o volume do áudio...' });
+      loudMeasured = await measureLoudness(inputPath, preEff.af, Number(fxOpts.loudnorm), startSec || 0, clipDuration, convertId);
+      if (convertId && canceledConvertIds.has(convertId)) return { success: false, canceled: true, error: 'Conversão cancelada.' };
+    }
+    const eff = workshop.buildEffects(fxOpts, { loudnormMeasured: loudMeasured });
+    if (eff.error) return { success: false, error: eff.error };
+    // Filtro de áudio exige recodificar o áudio: troca "manter original" pelo padrão do contêiner.
+    if (eff.af.length && outputKind === 'video' && acodec === 'copy') {
+      acodec = AUDIO_CODEC_MAP[compat ? compat.defaultAudio : 'aac'] || 'aac';
+    }
+
     const baseName = path.basename(inputPath, path.extname(inputPath));
     let outPath = path.join(savePath, `${baseName}-convertido.${outExt}`);
     let n = 1;
@@ -2798,7 +3358,15 @@ ipcMain.handle('convert-media', async (event, opts) => {
         if (targetAudioBitrate) args.push('-b:a', String(targetAudioBitrate));
         else if (info.lossy) args.push('-b:a', bitrate || '192k');
       } else {
-        args.push(...buildVideoCodecArgs(vcodec, acodec, quality, targetVideoBitrate, videoCodec));
+        if (wantsGif) {
+          args.push('-an', '-vf', workshop.gifFilter());
+        } else {
+          args.push(...buildVideoCodecArgs(vcodec, acodec, quality, targetVideoBitrate, videoCodec));
+        }
+      }
+      if (!wantsGif) {
+        if (eff.af.length) args.push('-af', eff.af.join(','));
+        if (eff.vf.length && outputKind !== 'audio') args.push('-vf', eff.vf.join(','));
       }
       args.push(outPath);
       return args;
@@ -3111,7 +3679,9 @@ function downloadSpotifyTrack(track, savePath, ffmpegPath, downloadId, index, { 
     args.push('--', query);
 
     const procKey = downloadId ? `${downloadId}_track_${index}` : null;
-    const proc = spawnDownload(args, procKey);
+    const guard = guardAudioSource({ thumbnail: false }); // a capa é embutida depois, pelo app
+    const outTracker = createOutputTracker();
+    const proc = spawnDownload(withGuardArgs(args, guard), procKey);
 
     let done = false, stderr = '';
     const settle = (ok, errText = '') => {
@@ -3123,6 +3693,7 @@ function downloadSpotifyTrack(track, savePath, ffmpegPath, downloadId, index, { 
 
     proc.stdout.on('data', d => {
       const line = d.toString();
+      outTracker.feed(line);
       const match = line.match(/\[download\]\s+(\d+\.?\d*)%.*?at\s+([\d.\w]+\/s).*?ETA\s+([\d:]+)/);
       if (match) {
         onProgress({ phase: 'downloading', percent: parseFloat(match[1]), speed: match[2], eta: match[3] });
@@ -3137,11 +3708,13 @@ function downloadSpotifyTrack(track, savePath, ffmpegPath, downloadId, index, { 
     proc.stderr.on('data', d => { stderr = (stderr + d.toString()).slice(-8000); });
     proc.on('close', async code => {
       if (done) return;
+      guard.finish(code === 0 ? outTracker : null);
       if (procKey) activeProcs.delete(procKey);
       const ok = !isCanceledFn() && code === 0 && !stderr.toLowerCase().includes('error:');
       if (ok && track.thumbnail && fs.existsSync(outputPath)) {
         await embedAlbumArt(outputPath, fmtSpec.ext, track.thumbnail, ffmpegPath);
       }
+      if (ok && fs.existsSync(outputPath)) libraryAdd(outputPath, { title: rawLabel, url: '', source: 'spotify' });
       settle(ok, stderr);
     });
     proc.on('error', err => settle(false, err?.message || ''));
@@ -3270,7 +3843,7 @@ ipcMain.handle('spotify-download', async (event, { url, format, quality, downloa
     } catch (e) { console.warn('[histórico] não registrei Spotify:', e.message); }
 
     if (downloaded > 0) {
-      if (Notification.isSupported()) new Notification({ title: 'gameshmm downloader', body: `✅ Spotify — ${label}` }).show();
+      notifyDone(`✅ Spotify — ${label}`);
       if (!silentGlobalProgress) event.sender.send('spotify-progress', { type: 'done', folder: savePath, downloaded, total });
       return { success: true, folder: savePath, downloaded, total };
     } else {

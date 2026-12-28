@@ -4,6 +4,36 @@ Formato: cada versão nova adiciona uma seção `## versão - título curto` com
 A seção da versão instalada aparece automaticamente para o usuário na primeira vez que ele abre
 essa versão (ver `getChangelogUpdateIfAny` em `main.js`).
 
+## 2.17.1 - Correções na Biblioteca, legendas, Modo Jogo e login
+
+- **Biblioteca com acentos**: downloads com acento ou caracteres especiais no nome voltam a aparecer na Biblioteca.
+- **Legendas com apóstrofo**: queimar ou gerar legenda agora funciona quando o caminho do arquivo tem apóstrofo (ex.: "Don't Stop").
+- **Remover o FFmpeg completo é definitivo**: a atualização automática não baixa mais de novo o que você removeu. Para voltar a usar, clique em "Instalar".
+- **Transcrição protegida e cancelável**: o app espera a legenda com IA terminar antes de se atualizar, e o botão "Gerar" vira "Cancelar" durante a transcrição.
+- **Modo Jogo nos downloads em andamento**: com o Modo Jogo automático configurado, o limite também vale para o que já estava baixando quando o jogo abriu.
+- **MP3 não apaga mais o vídeo**: baixar o áudio de um vídeo que já estava na mesma pasta (com o mesmo nome) apagava o arquivo de vídeo.
+- **Login na hora certa**: falhas de rede não disparam mais uma nova tentativa com sua conta, e downloads em MP3 bloqueados agora tentam de novo com o login.
+
+## 2.17.0 - Tema de Natal, Oficina de mídia, limite de banda global e Modo Jogo
+
+**Novidades**
+- **Ferramentas sempre em dia**: ao abrir, o app atualiza o yt-dlp para a última versão e o FFmpeg para a versão completa mais recente (~100 MB, baixado uma vez; o embutido fica de reserva), sem interromper downloads. Dá para desligar em Configurações.
+- **Biblioteca no Histórico**: todo download concluído (vídeo, playlist ou Spotify) entra numa biblioteca e é analisado sozinho em segundo plano — LUFS, codec, onda sonora e aviso de fonte com perdas. Busca, filtro por tipo, abrir, mostrar na pasta, espectrograma e reanalisar.
+- **Legenda com IA (Whisper)**: na Oficina, gera um .srt localmente a partir do áudio (nada sai do PC). Modelos Base/Pequeno baixados sob demanda e verificados por checksum.
+- **FFmpeg completo (opcional)**: em Configurações → FFmpeg completo, instala o FFmpeg 9.1 (necessário para o Whisper) com verificação SHA-256 e pode ser removido para voltar ao embutido.
+- **Tema de Natal 🎄**: luzinhas piscando, neve caindo e visual vermelho/verde/dourado, ativo automaticamente de 1º de dezembro a 6 de janeiro. Controle em **Configurações → Aparência**.
+- **Oficina no Conversor**: normalizar volume (-14, -16 ou -23 LUFS em dois passes), cortar silêncio, mudar velocidade e tom, gerar GIF animado, queimar legenda no vídeo e extrair um quadro em PNG.
+- **Análise de áudio**: mede volume (LUFS), pico e faixa dinâmica, mostra a onda e o espectrograma e avisa quando a fonte tem perdas (agudos cortados em ~16 kHz).
+- **Limite de banda único**: opção para o limite de velocidade valer para todos os downloads somados, e não por download.
+- **Modo Jogo**: quando um jogo da sua lista abre, limita a banda, deixa só um download da fila por vez e baixa a prioridade dos downloads.
+- **Baixar só um trecho**: informe início e fim (ex.: 1:30 e 2:45) na aba Download.
+- **Fila com retry automático**: falhas de rede, 429 e erros 5xx tentam de novo sozinhas (2s, 8s e 30s).
+- **Erros com ação**: mensagens em português para bot check, 429, bloqueio regional, disco cheio e extrator quebrado, com botão de 1 clique (atualizar yt-dlp, conectar conta, abrir configurações).
+- **Novas opções de download**: um arquivo por capítulo, capa quadrada 1:1 no MP3, modo para lives (do início ou esperar a estreia), mais tentativas e pausas anti-429 em playlists grandes.
+- **Atalhos de teclado**: Ctrl+L (link), Ctrl+1..5 (abas), Ctrl+, (Config), Ctrl+Enter (baixar) e ? para ver a lista. Notificações de conclusão agora são agrupadas.
+- **Mais sites reconhecidos**: Bandcamp, Kick e Bilibili, com aviso prévio para serviços com DRM (Netflix, Disney+, Prime Video etc.).
+- **Limpar títulos**: remove "(Official Video)", "[4K]" e similares do nome do arquivo (opcional).
+
 ## 2.16.0 - Bridge com extensão, agendador da fila, faixa de áudio e diagnóstico
 
 **Novidades**
